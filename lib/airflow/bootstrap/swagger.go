@@ -81,23 +81,16 @@ type Response struct {
 	Schema      *SchemaModel `yaml:"schema,omitempty"`
 }
 
-type ParameterSchema struct {
-	Ref   string        `yaml:"$ref"`
-	AllOf []SchemaModel `yaml:"allOf,omitempty"`
-	Items *SchemaModel  `yaml:"items,omitempty"`
-	Type  string        `yaml:"type,omitempty"`
-}
-
 type Parameter struct {
-	Name        string           `yaml:"name"`
-	In          string           `yaml:"in"`
-	Required    bool             `yaml:"required"`
-	Type        string           `yaml:"type"`
-	Schema      *ParameterSchema `yaml:"schema,omitempty"`
-	Description string           `yaml:"description,omitempty"`
-	Default     interface{}      `yaml:"default,omitempty"`
-	Enum        []string         `yaml:"enum,omitempty"`
-	Example     interface{}      `yaml:"example,omitempty"`
+	Name        string       `yaml:"name"`
+	In          string       `yaml:"in"`
+	Required    bool         `yaml:"required"`
+	Type        string       `yaml:"type"`
+	Schema      *SchemaModel `yaml:"schema,omitempty"`
+	Description string       `yaml:"description,omitempty"`
+	Default     interface{}  `yaml:"default,omitempty"`
+	Enum        []string     `yaml:"enum,omitempty"`
+	Example     interface{}  `yaml:"example,omitempty"`
 }
 
 func normalizeURL(url string) string {
@@ -195,43 +188,76 @@ func applySchemaOverrides(dst *SchemaModel, src SchemaModel) {
 	}
 }
 
-// appendUniqueRequired appends required field names from src into dst without duplicates.
+// appendUniqueRequired returns dst plus the required field names from src
+// that dst lacks. It always returns a new slice so a slice shared with the
+// definitions map is never written through.
 func appendUniqueRequired(dst, src []string) []string {
 	if len(src) == 0 {
 		return dst
 	}
-	seen := make(map[string]bool, len(dst))
+	out := make([]string, 0, len(dst)+len(src))
+	seen := make(map[string]bool, len(dst)+len(src))
 	for _, r := range dst {
 		seen[r] = true
+		out = append(out, r)
 	}
 	for _, r := range src {
 		if !seen[r] {
 			seen[r] = true
-			dst = append(dst, r)
+			out = append(out, r)
 		}
 	}
-	return dst
+	return out
 }
 
-// mergeSchema combines add into base for allOf schema composition.
+// mergeSchema combines add into base for allOf schema composition. A
+// property or item schema present on both sides is merged recursively, so a
+// later part that only refines a field (e.g. adds a description) keeps the
+// earlier part's type and nested properties.
 func mergeSchema(base, add SchemaModel) SchemaModel {
 	if base.Type == "" && add.Type != "" {
 		base.Type = add.Type
 	}
 	if len(add.Properties) > 0 {
-		if base.Properties == nil {
-			base.Properties = make(map[string]SchemaModel, len(add.Properties))
+		props := make(map[string]SchemaModel, len(base.Properties)+len(add.Properties))
+		for name, prop := range base.Properties {
+			props[name] = prop
 		}
 		for name, prop := range add.Properties {
-			base.Properties[name] = prop
+			if existing, ok := props[name]; ok {
+				prop = mergeSchema(existing, prop)
+			}
+			props[name] = prop
 		}
+		base.Properties = props
 	}
 	base.Required = appendUniqueRequired(base.Required, add.Required)
 	if add.Items != nil {
-		base.Items = add.Items
+		item := *add.Items
+		if base.Items != nil {
+			item = mergeSchema(*base.Items, item)
+		}
+		base.Items = &item
 	}
 	applySchemaOverrides(&base, add)
 	return base
+}
+
+// cycleStub stands in for a $ref that points back into the chain being
+// resolved. It keeps the definition's own type so a self-referencing array
+// is not reported as an object.
+func cycleStub(def, site SchemaModel) SchemaModel {
+	typ := def.Type
+	if typ == "" {
+		if def.Items != nil {
+			typ = "array"
+		} else {
+			typ = "object"
+		}
+	}
+	stub := SchemaModel{Type: typ}
+	applySchemaOverrides(&stub, site)
+	return stub
 }
 
 // resolveSchema recursively expands $ref and allOf schemas without mutating definitions.
@@ -240,13 +266,7 @@ func resolveSchema(schema SchemaModel, definitions map[string]SchemaModel, visit
 		parts := strings.Split(schema.Ref, "/")
 		defName := parts[len(parts)-1]
 		if visited[defName] {
-			return SchemaModel{
-				Type:        "object",
-				Description: schema.Description,
-				Default:     schema.Default,
-				Enum:        schema.Enum,
-				Example:     schema.Example,
-			}
+			return cycleStub(definitions[defName], schema)
 		}
 		visited[defName] = true
 		defer delete(visited, defName)
@@ -263,23 +283,17 @@ func resolveSchema(schema SchemaModel, definitions map[string]SchemaModel, visit
 		for _, entry := range schema.AllOf {
 			merged = mergeSchema(merged, resolveSchema(entry, definitions, visited))
 		}
-		if len(schema.Properties) > 0 {
-			if merged.Properties == nil {
-				merged.Properties = make(map[string]SchemaModel, len(schema.Properties))
-			}
-			for name, prop := range schema.Properties {
-				merged.Properties[name] = resolveSchema(prop, definitions, visited)
-			}
+		// An example or default taken from one part describes only that
+		// part, so it must not stand for a schema built from several.
+		if len(schema.AllOf) > 1 || len(schema.Properties) > 0 || schema.Items != nil {
+			merged.Example = nil
+			merged.Default = nil
 		}
-		merged.Required = appendUniqueRequired(merged.Required, schema.Required)
-		if schema.Items != nil {
-			resolvedItem := resolveSchema(*schema.Items, definitions, visited)
-			merged.Items = &resolvedItem
-		}
-		if merged.Type == "" && schema.Type != "" {
-			merged.Type = schema.Type
-		}
-		applySchemaOverrides(&merged, schema)
+		// Fields written next to allOf (properties, required, items and
+		// metadata) form one more part, applied last.
+		own := schema
+		own.AllOf = nil
+		merged = mergeSchema(merged, resolveSchema(own, definitions, visited))
 		if merged.Type == "" {
 			if len(merged.Properties) > 0 {
 				merged.Type = "object"
@@ -523,16 +537,15 @@ func processEndpoint(connectionID string, spec *SwaggerSpec, targetEndpoint, tar
 				case "query":
 					querySchema[param.Name] = parameterToMap(param)
 				case "body":
-					if param.Schema == nil || (param.Schema.Ref == "" && len(param.Schema.AllOf) == 0) {
+					if param.Schema == nil {
 						continue
 					}
-					bodySchema := resolveSchema(SchemaModel{
-						Ref:   param.Schema.Ref,
-						AllOf: param.Schema.AllOf,
-						Items: param.Schema.Items,
-						Type:  param.Schema.Type,
-					}, spec.Definitions, map[string]bool{})
-					specMap["body_params_schema"] = schemaToMap(bodySchema)
+					bodySchema := resolveSchema(*param.Schema, spec.Definitions, map[string]bool{})
+					bodyMap := schemaToMap(bodySchema)
+					if len(bodyMap) == 0 {
+						continue
+					}
+					specMap["body_params_schema"] = bodyMap
 					if example := generateRequestBodyExample(bodySchema); example != "" {
 						specMap["request_body"] = example
 					}

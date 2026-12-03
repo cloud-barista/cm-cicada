@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"encoding/json"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -397,4 +398,171 @@ func keysOf(m map[string]any) []string {
 		ks = append(ks, k)
 	}
 	return ks
+}
+
+func TestProcessEndpointBodySchema(t *testing.T) {
+	const swaggerDoc = `
+basePath: /api
+paths:
+  /sibling:
+    post:
+      parameters:
+        - in: body
+          name: body
+          schema:
+            allOf:
+              - $ref: '#/definitions/Base'
+            properties:
+              extra: { type: string }
+            required: [extra]
+  /multi:
+    post:
+      parameters:
+        - in: body
+          name: body
+          schema:
+            allOf:
+              - $ref: '#/definitions/WithExample'
+              - $ref: '#/definitions/Other'
+  /single:
+    post:
+      parameters:
+        - in: body
+          name: body
+          schema:
+            allOf:
+              - $ref: '#/definitions/WithExample'
+  /array:
+    post:
+      parameters:
+        - in: body
+          name: body
+          schema:
+            type: array
+            items: { $ref: '#/definitions/Base' }
+definitions:
+  Base:
+    type: object
+    properties:
+      base: { type: string }
+  WithExample:
+    type: object
+    example: { a: 1 }
+    properties:
+      a: { type: integer }
+  Other:
+    type: object
+    required: [b]
+    properties:
+      b: { type: string }
+`
+	var spec SwaggerSpec
+	if err := yaml.Unmarshal([]byte(swaggerDoc), &spec); err != nil {
+		t.Fatalf("unmarshal swagger: %v", err)
+	}
+
+	body := func(endpoint string) (map[string]any, map[string]any) {
+		t.Helper()
+		tc, err := processEndpoint("x", &spec, endpoint, "POST")
+		if err != nil {
+			t.Fatalf("%s: processEndpoint: %v", endpoint, err)
+		}
+		schema, ok := tc.Spec["body_params_schema"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s: body_params_schema missing or wrong type: %T", endpoint, tc.Spec["body_params_schema"])
+		}
+		raw, ok := tc.Spec["request_body"].(string)
+		if !ok {
+			t.Fatalf("%s: request_body missing or wrong type: %T", endpoint, tc.Spec["request_body"])
+		}
+		var example any
+		if err := json.Unmarshal([]byte(raw), &example); err != nil {
+			t.Fatalf("%s: request_body is not JSON: %v", endpoint, err)
+		}
+		obj, _ := example.(map[string]any)
+		return schema, obj
+	}
+
+	// Fields written next to allOf are kept.
+	schema, example := body("/sibling")
+	props, _ := schema["properties"].(map[string]any)
+	for _, name := range []string{"base", "extra"} {
+		if _, ok := props[name]; !ok {
+			t.Errorf("/sibling: body_params_schema missing %s; got %v", name, keysOf(props))
+		}
+		if _, ok := example[name]; !ok {
+			t.Errorf("/sibling: request_body missing %s; got %v", name, example)
+		}
+	}
+	if req, _ := schema["required"].([]string); len(req) != 1 || req[0] != "extra" {
+		t.Errorf("/sibling: required = %v, want [extra]", schema["required"])
+	}
+
+	// One part's example does not stand for the whole merged schema.
+	schema, example = body("/multi")
+	if _, ok := schema["example"]; ok {
+		t.Errorf("/multi: merged schema kept one part's example: %v", schema["example"])
+	}
+	for _, name := range []string{"a", "b"} {
+		if _, ok := example[name]; !ok {
+			t.Errorf("/multi: request_body missing %s; got %v", name, example)
+		}
+	}
+
+	// With a single part the part's example still applies.
+	if _, example = body("/single"); example["a"] != float64(1) {
+		t.Errorf("/single: request_body = %v, want the definition example {a: 1}", example)
+	}
+
+	// An inline array body is no longer skipped.
+	tc, err := processEndpoint("x", &spec, "/array", "POST")
+	if err != nil {
+		t.Fatalf("/array: processEndpoint: %v", err)
+	}
+	arr, ok := tc.Spec["body_params_schema"].(map[string]any)
+	if !ok || arr["type"] != "array" {
+		t.Fatalf("/array: body_params_schema = %v, want an array schema", tc.Spec["body_params_schema"])
+	}
+	if items, _ := arr["items"].(map[string]any); items == nil {
+		t.Errorf("/array: items not resolved: %v", arr)
+	} else if p, _ := items["properties"].(map[string]any); p["base"] == nil {
+		t.Errorf("/array: items missing base from Base: %v", items)
+	}
+}
+
+func TestResolveSchemaAllOfMergesSameProperty(t *testing.T) {
+	defs := map[string]SchemaModel{
+		"Base": {
+			Type:     "object",
+			Required: []string{"status"},
+			Properties: map[string]SchemaModel{
+				"status": {Type: "string", Enum: []string{"on", "off"}},
+			},
+		},
+	}
+	got := resolveSchema(SchemaModel{AllOf: []SchemaModel{
+		{Ref: "#/definitions/Base"},
+		{Properties: map[string]SchemaModel{"status": {Description: "override"}}, Required: []string{"extra"}},
+	}}, defs, map[string]bool{})
+
+	status := got.Properties["status"]
+	if status.Type != "string" || len(status.Enum) != 2 || status.Description != "override" {
+		t.Errorf("status = %+v, want type string, enum kept and description override", status)
+	}
+	if want := []string{"status"}; len(defs["Base"].Required) != 1 || defs["Base"].Required[0] != want[0] {
+		t.Errorf("definitions mutated: Base.Required = %v", defs["Base"].Required)
+	}
+	if _, ok := defs["Base"].Properties["status"]; !ok || defs["Base"].Properties["status"].Description != "" {
+		t.Errorf("definitions mutated: Base.status = %+v", defs["Base"].Properties["status"])
+	}
+}
+
+func TestResolveSchemaSelfReferencingArray(t *testing.T) {
+	defs := map[string]SchemaModel{
+		"List": {Type: "array", Items: &SchemaModel{Ref: "#/definitions/List"}},
+	}
+	got := resolveSchemaRef("#/definitions/List", defs)
+	if got.Type != "array" || got.Items == nil || got.Items.Type != "array" {
+		t.Errorf("List = %+v (items %+v), want array of array", got, got.Items)
+	}
 }
