@@ -1,7 +1,7 @@
 # URL + Method 기반 Task Component 자동 생성
 
 cm-cicada는 작은 **descriptor JSON**(API 연결 + 엔드포인트 URL + HTTP method)만 작성하면,
-부팅 시점에 대상 모듈의 **Swagger 문서를 읽어** Task Component(=task 템플릿)를 **자동 생성**합니다.
+부팅 시점에 대상 모듈의 **API 문서(Swagger 2.0 또는 OpenAPI 3.x)를 읽어** Task Component(=task 템플릿)를 **자동 생성**합니다.
 복잡한 요청 본문/파라미터 스키마를 손으로 적지 않아도 되고, 원본 API가 바뀌면 다시 시작할 때
 최신 스펙으로 갱신됩니다.
 
@@ -12,8 +12,9 @@ cm-cicada는 작은 **descriptor JSON**(API 연결 + 엔드포인트 URL + HTTP 
 부팅 시 `TaskComponentInit()`(`lib/airflow/bootstrap/taskcomponent.go`)이 다음을 수행합니다.
 
 1. `examples_directory`(기본 `./lib/airflow/example/task_component/`)의 `*.json` descriptor를 모두 읽음.
-2. descriptor의 `api_connection_id`로 연결 정보를 찾아, `swagger_yaml_endpoint`에서 **Swagger YAML을 HTTP로 가져옴**
-   (연결에 `login`/`password`가 있으면 Basic Auth 사용).
+2. descriptor의 `api_connection_id`로 연결 정보를 찾아, `swagger_yaml_endpoint`에서 **API 문서 YAML을 HTTP로 가져옴**
+   (연결에 `login`/`password`가 있으면 Basic Auth 사용). OpenAPI 3.x 문서면 Swagger 2.0 모양으로 맞춤
+   (아래 [Swagger 2.0 과 OpenAPI 3.x](#swagger-20-과-openapi-3x) 참고).
 3. Swagger의 `paths`에서 descriptor의 **`endpoint` + `method`** 에 해당하는 오퍼레이션을 찾음.
 4. 그 오퍼레이션의 파라미터(path/query/body)를 변환해 Task Component의 `spec`을 채움
    (`processEndpoint`, `lib/airflow/bootstrap/swagger.go`).
@@ -83,7 +84,7 @@ connections:
 - `api_connection_id`, `method`(대문자), `endpoint`(BasePath 결합한 최종 경로)
 - **`path_params_schema`** — `in: path` 파라미터별 `{type, required, description, default, enum, example}`
 - **`query_params_schema`** — `in: query` 파라미터
-- **`body_params_schema`** — `in: body` 스키마(`$ref`를 **재귀적으로 인라인** 해석; 참조 지점의
+- **`body_params_schema`** - `in: body` 스키마, 없으면 OpenAPI 3 `requestBody` 스키마(`$ref`를 **재귀적으로 인라인** 해석; 참조 지점의
   description/default/enum/example가 우선 적용)
 - **`request_body`** — 위 본문 스키마로부터 생성한 **예시 JSON 문자열**
   (각 필드는 `example` → `enum[0]` → 타입 기본값(string→"string", integer→0, boolean→false …) 순으로 채움)
@@ -93,11 +94,33 @@ connections:
 
 ---
 
+## Swagger 2.0 과 OpenAPI 3.x
+
+문서 최상위에 `openapi: 3.x` 가 있으면 읽은 직후 아래처럼 Swagger 2.0 모양으로 맞춘 뒤 같은 경로로 처리합니다
+(`normalizeOpenAPI3`, `lib/airflow/bootstrap/swagger.go`). `swagger: "2.0"` 문서는 그대로 씁니다.
+cb-tumblebug 는 v0.13.x 부터 OpenAPI 3 문서를 냅니다.
+
+| Swagger 2.0 | OpenAPI 3.x 에서 가져오는 곳 |
+|---|---|
+| `basePath` | `servers[0].url` 의 경로 부분. 절대 URL(`http://host:1323/tumblebug`)이면 경로만, `{변수}` 는 `variables.<이름>.default` 로 치환. `servers` 가 없으면 빈 값 |
+| `definitions` | `components.schemas` (`$ref: '#/components/schemas/X'` 도 그대로 해석) |
+| `in: body` 파라미터 | `in: body` 파라미터가 없을 때 `requestBody.content` 의 `application/json` 스키마. `application/json` 이 없으면 media type 키를 정렬한 첫 항목(예: `multipart/form-data`) |
+| 응답의 `schema` | `responses.<code>.content` 의 `application/json` 스키마. 없으면 정렬한 첫 항목 |
+| 파라미터의 `type`/`default`/`enum`/`example` | 파라미터에 직접 없으면 파라미터 `schema` 안의 값 |
+
+- 성공 응답 스키마는 [`task-response-passing.md`](task-response-passing.md) 의 `response_schema` 로 들어갑니다.
+- 경로 단위 `parameters` 는 같은 이름·위치의 파라미터가 없는 오퍼레이션에 합쳐집니다. 경로 단위의
+  `summary`/`description`/`servers` 같은 다른 키는 무시합니다.
+- `in: header`, `in: cookie` 파라미터는 2.0 과 마찬가지로 `spec` 에 넣지 않습니다.
+
+---
+
 ## 주의사항
 
 - **method 필수 조건**: 같은 `endpoint`에 여러 method가 있는데 `method`를 비워두면 오류가 납니다.
   (어떤 오퍼레이션인지 특정할 수 없으므로 반드시 `method` 지정)
-- **엔드포인트 매칭**: `endpoint`에서 Swagger의 `basePath`를 제거한 뒤 `paths`와 비교합니다.
+- **method 매칭**: 지정한 `method` 가 그 `endpoint` 에 없으면 `method <METHOD> not found for endpoint` 오류가 납니다.
+- **엔드포인트 매칭**: `endpoint`에서 `basePath`(OpenAPI 3 은 `servers[0].url` 의 경로)를 제거한 뒤 `paths`와 비교합니다.
   매칭되는 경로가 없으면 `endpoint not found` 오류.
 - **라이브 의존**: Swagger를 부팅 시 가져오므로 대상 모듈이 응답해야 합니다. 못 가져오면 해당 항목만 skip.
 - **갱신**: descriptor를 바꾸고 재시작하면 같은 `name`의 컴포넌트가 최신 스펙으로 덮어써집니다.

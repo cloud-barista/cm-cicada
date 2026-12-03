@@ -2,6 +2,9 @@ package bootstrap
 
 import (
 	"encoding/json"
+	"os"
+	"reflect"
+	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -564,5 +567,500 @@ func TestResolveSchemaSelfReferencingArray(t *testing.T) {
 	got := resolveSchemaRef("#/definitions/List", defs)
 	if got.Type != "array" || got.Items == nil || got.Items.Type != "array" {
 		t.Errorf("List = %+v (items %+v), want array of array", got, got.Items)
+	}
+}
+
+// tumblebugInfraDynamicFixture is a trimmed copy of the cb-tumblebug v0.14.0
+// OpenAPI 3.0.1 document: POST /ns/{nsId}/infraDynamic and the schemas it uses.
+const tumblebugInfraDynamicFixture = "testdata/tumblebug_v0.14.0_infra_dynamic.yaml"
+
+func mustParseSpec(t *testing.T, doc string) *SwaggerSpec {
+	t.Helper()
+	spec, err := parseSpec([]byte(doc))
+	if err != nil {
+		t.Fatalf("parseSpec: %v", err)
+	}
+	return spec
+}
+
+func mapAt(t *testing.T, m map[string]any, keys ...string) map[string]any {
+	t.Helper()
+	cur := m
+	for _, k := range keys {
+		next, ok := cur[k].(map[string]any)
+		if !ok {
+			t.Fatalf("%s: missing or wrong type %T in %v", strings.Join(keys, "."), cur[k], keysOf(cur))
+		}
+		cur = next
+	}
+	return cur
+}
+
+func TestOpenAPI3TumblebugInfraDynamic(t *testing.T) {
+	raw, err := os.ReadFile(tumblebugInfraDynamicFixture)
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	spec, err := parseSpec(raw)
+	if err != nil {
+		t.Fatalf("parseSpec: %v", err)
+	}
+	if spec.BasePath != "/tumblebug" {
+		t.Fatalf("BasePath = %q, want /tumblebug", spec.BasePath)
+	}
+	if _, ok := spec.Definitions["model.InfraDynamicReq"]; !ok {
+		t.Fatalf("components.schemas not copied into Definitions; got %d entries", len(spec.Definitions))
+	}
+
+	descRaw, err := os.ReadFile("../example/task_component/tumblebug_infra_dynamic.json")
+	if err != nil {
+		t.Fatalf("read descriptor: %v", err)
+	}
+	var desc ConfigFile
+	if err := json.Unmarshal(descRaw, &desc); err != nil {
+		t.Fatalf("descriptor: %v", err)
+	}
+	endpoint, _ := desc.Spec["endpoint"].(string)
+	method, _ := desc.Spec["method"].(string)
+
+	// The descriptor endpoint may be written with or without the base path;
+	// buildTaskComponentV2 trims spec.BasePath before processEndpoint.
+	for _, given := range []string{endpoint, "/tumblebug" + endpoint} {
+		tc, err := processEndpoint("tumblebug_api", spec, strings.TrimPrefix(given, spec.BasePath), method)
+		if err != nil {
+			t.Fatalf("%s: processEndpoint: %v", given, err)
+		}
+		if got := tc.Spec["endpoint"]; got != "/tumblebug/ns/{nsId}/infraDynamic" {
+			t.Errorf("%s: endpoint = %v, want /tumblebug/ns/{nsId}/infraDynamic", given, got)
+		}
+		if got := tc.Spec["method"]; got != "POST" {
+			t.Errorf("%s: method = %v, want POST", given, got)
+		}
+	}
+
+	tc, err := processEndpoint("tumblebug_api", spec, endpoint, method)
+	if err != nil {
+		t.Fatalf("processEndpoint: %v", err)
+	}
+
+	body, ok := tc.Spec["body_params_schema"].(map[string]any)
+	if !ok {
+		t.Fatalf("body_params_schema missing or wrong type: %T", tc.Spec["body_params_schema"])
+	}
+	bodyProps := mapAt(t, body, "properties")
+	for _, name := range []string{"name", "nodeGroups", "description", "label", "systemLabel",
+		"initScript", "postScript", "policyOnPartialFailure", "sgTemplateId", "vNetTemplateId"} {
+		if _, ok := bodyProps[name]; !ok {
+			t.Errorf("body_params_schema missing %s; got %v", name, keysOf(bodyProps))
+		}
+	}
+	if len(bodyProps) != 10 {
+		t.Errorf("body_params_schema has %d properties, want 10: %v", len(bodyProps), keysOf(bodyProps))
+	}
+	if req, _ := body["required"].([]string); !reflect.DeepEqual(req, []string{"name", "nodeGroups"}) {
+		t.Errorf("body required = %v, want [name nodeGroups]", body["required"])
+	}
+	nodeGroupItem := mapAt(t, bodyProps, "nodeGroups", "items")
+	if req, _ := nodeGroupItem["required"].([]string); !reflect.DeepEqual(req, []string{"imageId", "specId"}) {
+		t.Errorf("nodeGroups.items.required = %v, want [imageId specId]", nodeGroupItem["required"])
+	}
+	// Property-level allOf: initScript is {type: object, allOf: [$ref InitScriptReq]}.
+	initScript := mapAt(t, bodyProps, "initScript")
+	if initScript["type"] != "object" || initScript["description"] == nil {
+		t.Errorf("initScript = %v, want object with its own description", initScript)
+	}
+	if _, ok := initScript["properties"].(map[string]any); !ok {
+		t.Errorf("initScript allOf $ref not resolved: %v", initScript)
+	}
+
+	rawBody, ok := tc.Spec["request_body"].(string)
+	if !ok {
+		t.Fatalf("request_body missing or wrong type: %T", tc.Spec["request_body"])
+	}
+	var example map[string]any
+	if err := json.Unmarshal([]byte(rawBody), &example); err != nil {
+		t.Fatalf("request_body is not JSON: %v", err)
+	}
+	for _, name := range []string{"name", "nodeGroups"} {
+		if _, ok := example[name]; !ok {
+			t.Errorf("request_body missing %s; got %v", name, keysOf(example))
+		}
+	}
+
+	resp, ok := tc.Spec["response_schema"].(map[string]any)
+	if !ok {
+		t.Fatalf("response_schema missing or wrong type: %T", tc.Spec["response_schema"])
+	}
+	if resp["type"] != "object" {
+		t.Errorf("response_schema.type = %v, want object", resp["type"])
+	}
+	respProps := mapAt(t, resp, "properties")
+	for _, name := range []string{"id", "uid", "name", "status", "node", "newNodeList",
+		"creationErrors", "postScriptStatus", "postScriptRequestId", "statusCount"} {
+		if _, ok := respProps[name]; !ok {
+			t.Errorf("response_schema missing InfraInfo.%s; got %v", name, keysOf(respProps))
+		}
+	}
+	if _, ok := respProps["message"]; ok {
+		t.Error("response_schema picked an error body (SimpleMsg) instead of the 200 InfraInfo")
+	}
+	// postScriptStatus is {type: object, example: Completed, allOf: [$ref PostScriptStatus]}
+	// where PostScriptStatus is a string enum.
+	pss := mapAt(t, respProps, "postScriptStatus")
+	if pss["type"] != "string" || pss["example"] != "Completed" {
+		t.Errorf("postScriptStatus = %v, want type string with example Completed", pss)
+	}
+	if enum, _ := pss["enum"].([]string); len(enum) == 0 {
+		t.Errorf("postScriptStatus enum not taken from PostScriptStatus: %v", pss)
+	}
+
+	nsID := mapAt(t, tc.Spec["path_params_schema"].(map[string]any), "nsId")
+	if nsID["type"] != "string" || nsID["default"] != "default" || nsID["required"] != true {
+		t.Errorf("path nsId = %v, want type string, default \"default\", required", nsID)
+	}
+	query, ok := tc.Spec["query_params_schema"].(map[string]any)
+	if !ok {
+		t.Fatalf("query_params_schema missing or wrong type: %T", tc.Spec["query_params_schema"])
+	}
+	if option := mapAt(t, query, "option"); !reflect.DeepEqual(option["enum"], []string{"hold"}) || option["type"] != "string" {
+		t.Errorf("query option = %v, want type string with enum [hold]", option)
+	}
+	if async := mapAt(t, query, "postScriptAsync"); async["default"] != "false" {
+		t.Errorf("query postScriptAsync = %v, want default \"false\"", async)
+	}
+	if len(query) != 2 {
+		t.Errorf("query_params_schema = %v, want only option and postScriptAsync (headers are not query params)", keysOf(query))
+	}
+}
+
+func TestOpenAPI3ServerBasePath(t *testing.T) {
+	cases := []struct {
+		name    string
+		servers string
+		want    string
+	}{
+		{"relative", "servers:\n  - url: /tumblebug\n", "/tumblebug"},
+		{"relative trailing slash", "servers:\n  - url: /tumblebug/\n", "/tumblebug"},
+		{"relative without leading slash", "servers:\n  - url: tumblebug\n", "/tumblebug"},
+		{"root", "servers:\n  - url: /\n", ""},
+		{"absolute", "servers:\n  - url: http://localhost:1323/tumblebug\n", "/tumblebug"},
+		{"absolute without path", "servers:\n  - url: https://api.example.com\n", ""},
+		{"first server wins", "servers:\n  - url: /first\n  - url: /second\n", "/first"},
+		{"variables", `servers:
+  - url: '{scheme}://{host}:{port}/{base}/v{major}'
+    variables:
+      scheme: { default: https }
+      host: { default: api.example.com }
+      port: { default: "8443" }
+      base: { default: tumblebug }
+      major: { default: "1" }
+`, "/tumblebug/v1"},
+		{"no servers", "", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			spec := mustParseSpec(t, "openapi: 3.0.1\n"+c.servers+"paths: {}\n")
+			if spec.BasePath != c.want {
+				t.Errorf("BasePath = %q, want %q", spec.BasePath, c.want)
+			}
+		})
+	}
+
+	// Swagger 2.0 keeps its basePath and definitions as written.
+	spec := mustParseSpec(t, sampleSwagger)
+	if spec.BasePath != "/beetle/api" || len(spec.Definitions) != 5 {
+		t.Errorf("2.0 spec changed by parseSpec: basePath %q, %d definitions", spec.BasePath, len(spec.Definitions))
+	}
+}
+
+func TestOpenAPI3RequestBodyResponseAndParameters(t *testing.T) {
+	spec := mustParseSpec(t, `
+openapi: 3.0.1
+servers:
+  - url: /api
+paths:
+  /upload/{id}:
+    post:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, example: 7 }
+        - name: mode
+          in: query
+          schema: { type: string, enum: [fast, safe], default: safe }
+        - name: legacy
+          in: query
+          type: boolean
+          default: true
+          schema: { type: string, default: ignored }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, path]
+              properties:
+                path: { type: string, default: /home/cb-user/ }
+                file: { type: string, format: binary }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/x-json-stream:
+              schema: { $ref: '#/components/schemas/Event' }
+  /download:
+    post:
+      requestBody:
+        content:
+          application/cbor:
+            schema: { $ref: '#/components/schemas/Other' }
+          application/json:
+            schema: { $ref: '#/components/schemas/Wrapper' }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/cbor:
+              schema: { type: string, format: binary }
+            application/octet-stream:
+              schema: { type: string, format: binary }
+            application/json:
+              schema: { $ref: '#/components/schemas/Wrapper' }
+  /firstmedia:
+    post:
+      requestBody:
+        content:
+          text/plain:
+            schema: { $ref: '#/components/schemas/Other' }
+          application/xml:
+            schema: { $ref: '#/components/schemas/Event' }
+      responses:
+        default:
+          description: fallback
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Other' }
+  /bodyparam:
+    post:
+      parameters:
+        - in: body
+          name: body
+          schema: { $ref: '#/components/schemas/Other' }
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Event' }
+      responses:
+        "204":
+          description: no content
+components:
+  schemas:
+    Status:
+      type: string
+      enum: [Pending, Done]
+    Wrapper:
+      type: object
+      properties:
+        status:
+          type: object
+          description: wrapped status
+          allOf:
+            - $ref: '#/components/schemas/Status'
+        inner:
+          type: object
+          allOf:
+            - $ref: '#/components/schemas/Other'
+    Other:
+      type: object
+      properties:
+        other: { type: string }
+    Event:
+      type: object
+      properties:
+        event: { type: string }
+`)
+	if spec.BasePath != "/api" {
+		t.Fatalf("BasePath = %q, want /api", spec.BasePath)
+	}
+
+	get := func(endpoint string) map[string]any {
+		t.Helper()
+		tc, err := processEndpoint("x", spec, endpoint, "POST")
+		if err != nil {
+			t.Fatalf("%s: processEndpoint: %v", endpoint, err)
+		}
+		return tc.Spec
+	}
+
+	// A multipart-only request body is used because there is no JSON entry.
+	upload := get("/upload/{id}")
+	if upload["endpoint"] != "/api/upload/{id}" {
+		t.Errorf("/upload endpoint = %v", upload["endpoint"])
+	}
+	body := mapAt(t, upload, "body_params_schema")
+	props := mapAt(t, body, "properties")
+	if _, ok := props["file"]; !ok {
+		t.Errorf("/upload body missing file; got %v", keysOf(props))
+	}
+	if req, _ := body["required"].([]string); !reflect.DeepEqual(req, []string{"file", "path"}) {
+		t.Errorf("/upload body required = %v, want [file path]", body["required"])
+	}
+	if mapAt(t, upload, "response_schema", "properties")["event"] == nil {
+		t.Errorf("/upload response_schema not taken from x-json-stream content: %v", upload["response_schema"])
+	}
+	id := mapAt(t, upload, "path_params_schema", "id")
+	if id["type"] != "integer" || id["example"] != 7 || id["required"] != true {
+		t.Errorf("/upload path id = %v, want type integer, example 7, required", id)
+	}
+	mode := mapAt(t, upload, "query_params_schema", "mode")
+	if mode["type"] != "string" || mode["default"] != "safe" || !reflect.DeepEqual(mode["enum"], []string{"fast", "safe"}) {
+		t.Errorf("/upload query mode = %v, want schema type/default/enum", mode)
+	}
+	legacy := mapAt(t, upload, "query_params_schema", "legacy")
+	if legacy["type"] != "boolean" || legacy["default"] != true {
+		t.Errorf("/upload query legacy = %v, want top-level type boolean and default true kept", legacy)
+	}
+
+	// application/json is preferred over other media types for body and
+	// response, even when another key sorts before it.
+	download := get("/download")
+	bodyProps := mapAt(t, download, "body_params_schema", "properties")
+	if _, ok := bodyProps["status"]; !ok {
+		t.Errorf("/download body not taken from application/json: %v", keysOf(bodyProps))
+	}
+	respProps := mapAt(t, download, "response_schema", "properties")
+	status := mapAt(t, respProps, "status")
+	if status["type"] != "string" || status["description"] != "wrapped status" ||
+		!reflect.DeepEqual(status["enum"], []string{"Pending", "Done"}) {
+		t.Errorf("/download status = %v, want string enum from Status with the wrapping description", status)
+	}
+	if mapAt(t, respProps, "inner", "properties")["other"] == nil {
+		t.Errorf("/download inner allOf $ref not resolved: %v", respProps["inner"])
+	}
+
+	// Without application/json the first media type in key order is used, and
+	// the "default" response is the fallback.
+	first := get("/firstmedia")
+	if mapAt(t, first, "body_params_schema", "properties")["event"] == nil {
+		t.Errorf("/firstmedia body not taken from application/xml (first key): %v", first["body_params_schema"])
+	}
+	if mapAt(t, first, "response_schema", "properties")["other"] == nil {
+		t.Errorf("/firstmedia response_schema not taken from default: %v", first["response_schema"])
+	}
+
+	// An "in: body" parameter takes precedence over requestBody.
+	bp := get("/bodyparam")
+	if mapAt(t, bp, "body_params_schema", "properties")["other"] == nil {
+		t.Errorf("/bodyparam body not taken from the in: body parameter: %v", bp["body_params_schema"])
+	}
+	if _, ok := bp["response_schema"]; ok {
+		t.Errorf("/bodyparam response_schema should be absent for a 204 without content: %v", bp["response_schema"])
+	}
+}
+
+func TestPathItemIgnoresNonMethodKeys(t *testing.T) {
+	spec := mustParseSpec(t, `
+swagger: "2.0"
+basePath: /api
+paths:
+  /items/{id}:
+    summary: one item
+    description: path-level description
+    servers:
+      - url: /other
+    x-extension: { a: 1 }
+    parameters:
+      - in: path
+        name: id
+        required: true
+        type: string
+        description: shared id
+      - in: query
+        name: verbose
+        type: boolean
+    get:
+      parameters:
+        - in: path
+          name: id
+          required: true
+          type: string
+          description: own id
+      responses:
+        "200": { description: OK }
+    post:
+      responses:
+        "200": { description: OK }
+`)
+	item := spec.Paths["/items/{id}"]
+	if len(item) != 2 {
+		t.Fatalf("path item keys = %v, want only get and post", item)
+	}
+
+	tc, err := processEndpoint("x", spec, "/items/{id}", "GET")
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	if got := mapAt(t, tc.Spec, "path_params_schema", "id")["description"]; got != "own id" {
+		t.Errorf("GET id description = %v, want the operation's own parameter", got)
+	}
+	if mapAt(t, tc.Spec, "query_params_schema")["verbose"] == nil {
+		t.Errorf("GET missing path-level query parameter verbose: %v", tc.Spec["query_params_schema"])
+	}
+
+	tc, err = processEndpoint("x", spec, "/items/{id}", "POST")
+	if err != nil {
+		t.Fatalf("POST: %v", err)
+	}
+	if got := mapAt(t, tc.Spec, "path_params_schema", "id")["description"]; got != "shared id" {
+		t.Errorf("POST id description = %v, want the path-level parameter", got)
+	}
+}
+
+func TestProcessEndpointMethodSelection(t *testing.T) {
+	spec := mustParseSpec(t, `
+paths:
+  /one:
+    get:
+      responses:
+        "200": { description: OK }
+  /two:
+    get:
+      responses:
+        "200": { description: OK }
+    post:
+      responses:
+        "200": { description: OK }
+`)
+	cases := []struct {
+		endpoint, method string
+		want             string
+		wantErr          string
+	}{
+		{"/one", "POST", "", "method POST not found for endpoint: /one"},
+		{"/two", "PUT", "", "method PUT not found for endpoint: /two"},
+		{"/two", "", "", "multiple methods found with the same endpoint: /two"},
+		{"/one", "", "GET", ""},
+		{"/two", "post", "POST", ""},
+		{"/two", "GET", "GET", ""},
+	}
+	for _, c := range cases {
+		// Repeat so a map-order dependent pick would show up.
+		for i := 0; i < 20; i++ {
+			tc, err := processEndpoint("x", spec, c.endpoint, c.method)
+			if c.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), c.wantErr) {
+					t.Fatalf("%s %q: err = %v, want %q", c.endpoint, c.method, err, c.wantErr)
+				}
+				continue
+			}
+			if err != nil {
+				t.Fatalf("%s %q: %v", c.endpoint, c.method, err)
+			}
+			if tc.Spec["method"] != c.want {
+				t.Fatalf("%s %q: method = %v, want %s", c.endpoint, c.method, tc.Spec["method"], c.want)
+			}
+		}
 	}
 }

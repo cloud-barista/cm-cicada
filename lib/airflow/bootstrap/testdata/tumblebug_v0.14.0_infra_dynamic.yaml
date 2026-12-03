@@ -1,0 +1,1258 @@
+# Trimmed from cb-tumblebug v0.14.0 src/interface/rest/docs/swagger.yaml:
+# only POST /ns/{nsId}/infraDynamic and the component schemas it references.
+# One U+2014 dash in a description is replaced with "-".
+openapi: 3.0.1
+info:
+  title: CB-Tumblebug REST API
+  version: latest
+servers:
+- url: /tumblebug
+paths:
+  /ns/{nsId}/infraDynamic:
+    post:
+      tags:
+      - '[MC-Infra] Infra Provisioning and Management'
+      summary: Create Infra Dynamically with Intelligent Resource Selection
+      description: |-
+        Create multi-cloud infrastructure dynamically using common specifications and images with automatic resource discovery and optimization.
+        This is the **recommended approach** for Infra creation, providing simplified configuration with powerful automation:
+
+        **Dynamic Resource Creation:**
+        1. **Automatic Resource Discovery**: Validates and selects optimal node specifications and images from common namespace
+        2. **Intelligent Network Setup**: Creates VNets, subnets, security groups, and SSH keys automatically per provider
+        3. **Cross-Cloud Orchestration**: Coordinates node provisioning across multiple cloud providers simultaneously
+        4. **Dependency Management**: Handles resource creation order and inter-dependencies automatically
+        5. **Failure Recovery**: Implements configurable failure policies for robust deployment
+
+        **Key Advantages Over Static Infra:**
+        - **Simplified Configuration**: Use common spec/image IDs instead of provider-specific resources
+        - **Automatic Resource Management**: No need to pre-create VNets, security groups, or SSH keys
+        - **Multi-Cloud Optimization**: Intelligent placement and configuration across providers
+        - **Built-in Best Practices**: Security groups, network isolation, and access controls applied automatically
+        - **Scalable Architecture**: Supports large-scale deployments with optimized resource utilization
+
+        **Configuration Process:**
+        1. **Resource Discovery**: Use `/recommendSpec` to find suitable node specifications
+        2. **Image Selection**: Use system namespace to discover compatible images
+        3. **Request Validation**: Use `/infraDynamicCheckRequest` to validate configuration before deployment
+        4. **Optional Preview**: Use `/infraDynamicReview` to estimate costs and review configuration
+        5. **Deployment**: Submit Infra dynamic request with failure policy and deployment options
+
+        **Failure Policies (PolicyOnPartialFailure):**
+        - **`continue`** (default): Create Infra with successful nodes, failed nodes remain for manual refinement
+        - **`rollback`**: Delete entire Infra if any node fails (all-or-nothing deployment)
+        - **`refine`**: Automatically clean up failed nodes, keep successful ones (recommended for large deployments)
+
+        **Deployment Options:**
+        - **`hold`**: Create Infra object but hold node provisioning for manual approval
+        - **Normal**: Proceed with immediate node provisioning after resource creation
+
+        **Multi-Cloud Example Configuration:**
+        ```json
+        {
+        "name": "multi-cloud-web-tier",
+        "description": "Web application across AWS, Azure, and GCP",
+        "policyOnPartialFailure": "refine",
+        "nodeGroups": [
+        {
+        "name": "aws-web-servers",
+        "nodeGroupSize": "3",
+        "specId": "aws+us-east-1+t3.medium",
+        "imageId": "ami-0abcdef1234567890",
+        "rootDiskSize": "100",
+        "label": {"tier": "web", "provider": "aws"}
+        },
+        {
+        "name": "azure-api-servers",
+        "nodeGroupSize": "2",
+        "specId": "azure+eastus+Standard_B2s",
+        "imageId": "Canonical:0001-com-ubuntu-server-jammy:22_04-lts",
+        "label": {"tier": "api", "provider": "azure"}
+        }
+        ]
+        }
+        ```
+
+        **Performance Considerations:**
+        - node provisioning occurs in parallel across providers
+        - Network resources are created concurrently where possible
+        - Large deployments (>10 nodes) automatically use optimized batching
+        - Built-in rate limiting prevents CSP API throttling
+
+        **Monitoring and Post-Deployment:**
+        - Custom post-deployment script (postScript) execution
+        - Real-time status tracking and progress updates
+        - Automatic resource labeling and metadata management
+      operationId: PostInfraDynamic
+      parameters:
+      - name: nsId
+        in: path
+        description: Namespace ID for resource organization and isolation
+        required: true
+        schema:
+          type: string
+          default: default
+      - name: option
+        in: query
+        description: 'Deployment option: ''hold'' to create Infra without immediate node provisioning'
+        schema:
+          type: string
+          enum:
+          - hold
+      - name: postScriptAsync
+        in: query
+        description: If true, return once the Nodes are provisioned and run postScript in the background; follow it with postScriptStatus and postScriptRequestId
+        schema:
+          type: string
+          default: 'false'
+      - name: x-request-id
+        in: header
+        description: Custom request ID for tracking and correlation across API calls
+        schema:
+          type: string
+      - name: x-credential-holder
+        in: header
+        description: 'Credential holder ID to select which credentials to use for provisioning (default: system default holder)'
+        schema:
+          type: string
+      requestBody:
+        description: Dynamic Infra request with common specifications. Must include specId and imageId for each node group. See description for detailed example.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/model.InfraDynamicReq'
+        required: true
+      responses:
+        '200':
+          description: Successfully created Infra with node deployment status, resource mappings, and configuration details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.InfraInfo'
+        '400':
+          description: Invalid request format, missing required fields, or unsupported configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.SimpleMsg'
+        '404':
+          description: Namespace not found, specified specs/images unavailable, or CSP resources inaccessible
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.SimpleMsg'
+        '409':
+          description: Infra name already exists or resource naming conflicts detected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.SimpleMsg'
+        '500':
+          description: Internal deployment error, CSP API failures, or resource creation timeouts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.SimpleMsg'
+      x-codegen-request-body-name: infraReq
+components:
+  schemas:
+    model.CommandExecutionStatus:
+      type: string
+      enum:
+      - Queued
+      - Handling
+      - Completed
+      - CompletedWithError
+      - Failed
+      - Timeout
+      - Cancelled
+      - Interrupted
+      x-enum-varnames:
+      - CommandStatusQueued
+      - CommandStatusHandling
+      - CommandStatusCompleted
+      - CommandStatusCompletedWithError
+      - CommandStatusFailed
+      - CommandStatusTimeout
+      - CommandStatusCancelled
+      - CommandStatusInterrupted
+    model.CommandStatusInfo:
+      type: object
+      properties:
+        commandExecuted:
+          type: string
+          description: CommandExecuted is the actual SSH command executed on the Node (may be adjusted)
+          example: ls -la
+        commandRequested:
+          type: string
+          description: CommandRequested is the original command as requested by the user
+          example: ls -la
+        completedTime:
+          type: string
+          description: CompletedTime is when the command execution completed (success or failure)
+          example: 2024-01-15 10:30:05
+        elapsedTime:
+          type: integer
+          description: ElapsedTime is the duration of command execution in seconds
+          example: 120
+        errorMessage:
+          type: string
+          description: ErrorMessage contains error details if the execution failed
+          example: SSH connection failed
+        index:
+          type: integer
+          description: Index is sequential identifier for this command execution (1, 2, 3, ...)
+          example: 1
+        lastOccurredTime:
+          type: string
+          description: |-
+            LastOccurredTime is when the most recent repeat of this outcome happened.
+            Only set once RepeatCount is greater than 0; StartedTime/CompletedTime keep
+            referring to the first occurrence.
+          example: 2024-01-15 10:35:00+00:00
+        repeatCount:
+          type: integer
+          description: |-
+            RepeatCount is the number of times this exact command produced this exact
+            outcome (same CommandRequested, Status, ResultSummary, and ErrorMessage) on
+            consecutive attempts. Absent/0 means it has not repeated. Repeats are merged
+            into a single record instead of appended, so retry storms (e.g. a failing
+            install script retried repeatedly) do not grow this VM's history unbounded.
+          example: 3
+        resultSummary:
+          type: string
+          description: ResultSummary provides a brief summary of the execution result
+          example: Command executed successfully
+        startedTime:
+          type: string
+          description: StartedTime is when the command execution started
+          example: 2024-01-15 10:30:00
+        status:
+          type: object
+          description: Status represents the current status of the command execution
+          example: Completed
+          allOf:
+          - $ref: '#/components/schemas/model.CommandExecutionStatus'
+        stderr:
+          type: string
+          description: Stderr contains the standard error from command execution (truncated for history)
+          example: ''
+        stdout:
+          type: string
+          description: Stdout contains the standard output from command execution (truncated for history)
+          example: |-
+            total 8
+            drwxr-xr-x 2 user user 4096 Jan 15 10:30 .
+        xRequestId:
+          type: string
+          description: XRequestId is the request ID from X-Request-ID header when the command was executed
+          example: req-12345678-abcd-1234-efgh-123456789012
+    model.ConnConfig:
+      type: object
+      properties:
+        configName:
+          type: string
+        credentialHolder:
+          type: string
+        credentialName:
+          type: string
+        driverName:
+          type: string
+        providerName:
+          type: string
+        regionDetail:
+          $ref: '#/components/schemas/model.RegionDetail'
+        regionRepresentative:
+          type: boolean
+        regionZoneInfo:
+          $ref: '#/components/schemas/model.RegionZoneInfo'
+        regionZoneInfoName:
+          type: string
+        verified:
+          type: boolean
+        verifiedMessage:
+          type: string
+          description: VerifiedMessage explains why verification failed (empty when verified)
+    model.CreateNodeGroupDynamicReq:
+      required:
+      - imageId
+      - specId
+      type: object
+      properties:
+        connectionName:
+          type: string
+          description: |-
+            if ConnectionName is given, the Node tries to use associtated credential.
+            if not, it will use predefined ConnectionName in Spec objects
+          example: aws-ap-northeast-2
+        description:
+          type: string
+          example: Created via CB-Tumblebug
+        distributeSubnets:
+          type: boolean
+          description: |-
+            DistributeSubnets, when true, spreads this NodeGroup's VMs across the VNet's subnets
+            (round-robin), which spreads them across availability zones for multi-zone VNets.
+            Best-effort: subnets whose zone lacks the requested spec are excluded so VMs consolidate
+            to zones that have it. Ignored when Zone is set (that pins a single subnet) or when the
+            VNet has a single subnet. Default false (all VMs land in the first subnet).
+          example: false
+        imageId:
+          type: string
+          description: ImageId is field for id of a image in common namespace
+          example: ami-01f71f215b23ba262
+        initScript:
+          type: object
+          description: InitScript overrides the Infra-level init script for this NodeGroup
+          allOf:
+          - $ref: '#/components/schemas/model.InitScriptReq'
+        label:
+          type: object
+          additionalProperties:
+            type: string
+          description: Label is for describing the object by keywords
+          example:
+            '"env"': '"test"}'
+            '{"role"': '"worker"'
+        name:
+          type: string
+          description: NodeGroup name, actual Node name will be generated with -N postfix.
+          example: g1
+        nodeGroupSize:
+          type: integer
+          description: NodeGroupSize is the number of Nodes to create in this NodeGroup. If > 0, nodeGroup will be generated. Default is 1.
+          example: 3
+        rootDiskSize:
+          type: integer
+          description: Root disk size in GB. 0 = use CSP default.
+          example: 50
+        rootDiskType:
+          type: string
+          description: '"", "default", "TYPE1", AWS: ["standard", "gp2", "gp3"], Azure: ["PremiumSSD", "StandardSSD", "StandardHDD"], GCP: ["pd-standard", "pd-balanced", "pd-ssd", "pd-extreme"], ALIBABA: ["cloud_efficiency", "cloud", "cloud_essd"], TENCENT: ["CLOUD_PREMIUM", "CLOUD_SSD"]'
+          example: gp3
+          default: default
+        sgTemplateId:
+          type: string
+          description: |-
+            SgTemplateId overrides the Infra-level SgTemplateId for this NodeGroup.
+            If empty, inherits the SgTemplateId from the parent InfraDynamicReq.
+          example: ''
+        specId:
+          type: string
+          description: SpecId is field for id of a spec in common namespace
+          example: aws+ap-northeast-2+t3.nano
+        vNetTemplateId:
+          type: string
+          description: |-
+            VNetTemplateId overrides the Infra-level VNetTemplateId for this NodeGroup.
+            If empty, inherits the VNetTemplateId from the parent InfraDynamicReq.
+          example: ''
+        zone:
+          type: string
+          description: |-
+            Zone is an optional field to specify the availability zone for Node placement.
+            If specified, subnet will be created in this zone for resources like GPU Nodes
+            that may only be available in specific zones. If empty, auto-selection applies.
+          example: ap-northeast-2a
+    model.ImageSummary:
+      type: object
+      properties:
+        cspImageName:
+          type: string
+          example: ami-0123456789abcdef0
+        osArchitecture:
+          type: object
+          example: x86_64
+          allOf:
+          - $ref: '#/components/schemas/model.OSArchitecture'
+        osDistribution:
+          type: string
+          example: Ubuntu 22.04
+        osType:
+          type: string
+          example: ubuntu 22.04
+        resourceType:
+          type: string
+          example: image
+    model.InfraClusterInfo:
+      type: object
+      properties:
+        connectionNames:
+          type: array
+          description: ConnectionNames are unique connection names included in this cluster.
+          items:
+            type: string
+        id:
+          type: string
+          description: Id is a deterministic cluster identifier generated from grouping attributes.
+        infraId:
+          type: string
+          description: InfraId is the parent Infra ID.
+        name:
+          type: string
+          description: Name is a human-readable cluster name. Currently same as Id.
+        nodeCount:
+          type: integer
+          description: NodeCount is the number of Nodes in this cluster.
+        nodeGroupCount:
+          type: integer
+          description: NodeGroupCount is the number of NodeGroups in this cluster.
+        nodeGroupIds:
+          type: array
+          description: NodeGroupIds are NodeGroups that belong to this implicit cluster.
+          items:
+            type: string
+        nodeIds:
+          type: array
+          description: NodeIds are Nodes that belong to this implicit cluster.
+          items:
+            type: string
+        providerNames:
+          type: array
+          description: ProviderNames are unique CSP providers included in this cluster.
+          items:
+            type: string
+        regionNames:
+          type: array
+          description: RegionNames are unique regions included in this cluster.
+          items:
+            type: string
+        representativeNodeGroupId:
+          type: string
+          description: RepresentativeNodeGroupId is a representative NodeGroup ID for quick inspection.
+        representativeNodeId:
+          type: string
+          description: RepresentativeNodeId is a representative Node ID for quick inspection.
+        vNetId:
+          type: string
+          description: VNetId is the shared VNet boundary used for implicit clustering.
+    model.InfraCreationErrors:
+      type: object
+      properties:
+        failedNodeCount:
+          type: integer
+          description: FailedNodeCount is the number of Nodes that failed to be created
+        failureHandlingStrategy:
+          type: string
+          description: FailureHandlingStrategy indicates how failures were handled
+        nodeCreationErrors:
+          type: array
+          description: NodeCreationErrors contains errors from actual Node creation phase
+          items:
+            $ref: '#/components/schemas/model.NodeCreationError'
+        nodeObjectCreationErrors:
+          type: array
+          description: NodeObjectCreationErrors contains errors from Node object creation phase
+          items:
+            $ref: '#/components/schemas/model.NodeCreationError'
+        successfulNodeCount:
+          type: integer
+          description: SuccessfulNodeCount is the number of Nodes that were successfully created
+        totalNodeCount:
+          type: integer
+          description: TotalNodeCount is the total number of Nodes that were supposed to be created
+    model.InfraDynamicReq:
+      required:
+      - name
+      - nodeGroups
+      type: object
+      properties:
+        description:
+          type: string
+          example: Made in CB-TB
+        initScript:
+          type: object
+          description: InitScript is the default init script for all NodeGroups (overridable per NodeGroup)
+          allOf:
+          - $ref: '#/components/schemas/model.InitScriptReq'
+        label:
+          type: object
+          additionalProperties:
+            type: string
+          description: Label is for describing the object by keywords
+        name:
+          type: string
+          example: infra01
+        nodeGroups:
+          type: array
+          description: |-
+            NodeGroups is array of Node requests for multi-cloud infrastructure
+            Example: Multiple Node groups across different CSPs
+            [
+              {
+                "name": "aws-group",
+                "nodeGroupSize": "3",
+                "specId": "aws+ap-northeast-2+t3.nano",
+                "imageId": "ami-01f71f215b23ba262",
+                "rootDiskSize": "50",
+                "label": {"role": "worker", "csp": "aws"}
+              },
+              {
+                "name": "azure-group",
+                "nodeGroupSize": "2",
+                "specId": "azure+koreasouth+standard_b1s",
+                "imageId": "Canonical:0001-com-ubuntu-server-jammy:22_04-lts:22.04.202505210",
+                "rootDiskSize": "50",
+                "label": {"role": "head", "csp": "azure"}
+              },
+              {
+                "name": "gcp-group",
+                "nodeGroupSize": "1",
+                "specId": "gcp+asia-northeast3+g1-small",
+                "imageId": "https://www.googleapis.com/compute/v1/projects/ubuntu-os-cloud/global/images/ubuntu-2204-jammy-v20250712",
+                "rootDiskSize": "50",
+                "label": {"role": "test", "csp": "gcp"}
+              }
+            ]
+          items:
+            $ref: '#/components/schemas/model.CreateNodeGroupDynamicReq'
+        policyOnPartialFailure:
+          type: string
+          description: |-
+            PolicyOnPartialFailure determines how to handle Node creation failures
+            - "continue": Continue with partial Infra creation (default)
+            - "rollback": Cleanup entire Infra when any Node fails
+            - "refine": Mark failed Nodes for refinement
+          example: continue
+          default: continue
+          enum:
+          - continue
+          - rollback
+          - refine
+        postScript:
+          type: object
+          description: |-
+            PostScript is the post-deployment script that bootstraps the Nodes once they are up.
+            Its phases run sequentially; each may target a nodeGroupId, nodeId, or labelSelector.
+          allOf:
+          - $ref: '#/components/schemas/model.PostScriptReq'
+        sgTemplateId:
+          type: string
+          description: |-
+            SgTemplateId specifies the SecurityGroup template ID (from system namespace) to use
+            when auto-creating shared SecurityGroup resources. Propagates to all NodeGroups unless
+            overridden at the NodeGroup level. If empty, the default all-open behavior is used.
+          example: sg-default
+        systemLabel:
+          type: string
+          description: SystemLabel is for describing the infra in a keyword (any string can be used) for special System purpose
+          example: ''
+        vNetTemplateId:
+          type: string
+          description: |-
+            VNetTemplateId specifies the vNet template ID (from system namespace) to use when
+            auto-creating shared vNet resources. Propagates to all NodeGroups unless overridden
+            at the NodeGroup level. If empty, the default hard-coded CIDR behavior is used.
+          example: vnet-default
+    model.InfraInfo:
+      type: object
+      properties:
+        cluster:
+          type: array
+          description: Cluster is the list of implicit clusters synthesized at query-time from Nodes.
+          items:
+            $ref: '#/components/schemas/model.InfraClusterInfo'
+        configureCloudAdaptiveNetwork:
+          type: string
+          description: ConfigureCloudAdaptiveNetwork is an option to configure Cloud Adaptive Network (CLADNet) ([yes/no] default:yes)
+          example: 'yes'
+          default: 'no'
+          enum:
+          - 'yes'
+          - 'no'
+        creationErrors:
+          type: object
+          description: CreationErrors contains information about Node creation failures (if any)
+          allOf:
+          - $ref: '#/components/schemas/model.InfraCreationErrors'
+        description:
+          type: string
+        id:
+          type: string
+          description: Id is unique identifier for the object
+          example: aws-ap-southeast-1
+        label:
+          type: object
+          additionalProperties:
+            type: string
+          description: Label is for describing the object by keywords
+        name:
+          type: string
+          description: Name is human-readable string to represent the object
+          example: aws-ap-southeast-1
+        newNodeList:
+          type: array
+          description: List of IDs for new nodes. Return IDs if the nodes are newly added. This field should be used for return body only.
+          items:
+            type: string
+        node:
+          type: array
+          items:
+            $ref: '#/components/schemas/model.NodeInfo'
+        placementAlgo:
+          type: string
+        postScript:
+          type: object
+          description: PostScript echoes the requested post-deployment script
+          allOf:
+          - $ref: '#/components/schemas/model.PostScriptReq'
+        postScriptRequestId:
+          type: string
+          description: |-
+            PostScriptRequestId is the streaming/tracking key of the post-deployment run
+            (always set when a post-deployment script was requested, in both modes)
+          example: ps-infra01-1a2b3c
+        postScriptResults:
+          type: array
+          description: PostScriptResults holds per-phase outcomes
+          items:
+            $ref: '#/components/schemas/model.PostScriptPhaseResult'
+        postScriptStatus:
+          type: object
+          description: |-
+            PostScriptStatus summarizes the post-deployment script outcome.
+            "Running" means execution is still in progress (async mode): stream it with
+            GET /ns/{nsId}/stream/cmd/infra/{infraId}?xRequestId={postScriptRequestId}
+            or poll this object until the status becomes terminal.
+          example: Completed
+          allOf:
+          - $ref: '#/components/schemas/model.PostScriptStatus'
+        resourceType:
+          type: string
+          description: ResourceType is the type of the resource
+        status:
+          type: string
+        statusCount:
+          $ref: '#/components/schemas/model.StatusCountInfo'
+        systemLabel:
+          type: string
+          description: SystemLabel is for describing the infra in a keyword (any string can be used) for special System purpose
+          example: Managed by CB-Tumblebug
+        systemMessage:
+          type: array
+          description: Latest system message such as error message
+          items:
+            type: string
+        targetAction:
+          type: string
+        targetStatus:
+          type: string
+        uid:
+          type: string
+          description: Uid is universally unique identifier for the object, used for labelSelector
+          example: wef12awefadf1221edcf
+    model.InfraSshCmdResultForAPI:
+      type: object
+      properties:
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/model.SshCmdResultForAPI'
+    model.InitScriptReq:
+      type: object
+      properties:
+        env:
+          type: object
+          additionalProperties:
+            type: string
+          example:
+            ROLE: worker
+        fromTemplateId:
+          type: string
+          description: FromTemplateId records the template the steps were copied from (set by CB-Tumblebug)
+          example: initscript-nginx
+        implicit:
+          type: boolean
+          description: |-
+            Implicit is set by CB-Tumblebug when the request had no initScript; a rendering failure then
+            falls back to the CB-Spider default user data instead of failing the Node
+        mode:
+          type: string
+          example: default
+          default: default
+          enum:
+          - default
+          - custom
+          - none
+        notify:
+          type: boolean
+          description: 'Notify false stops the Node from reporting its result to the notifier (default: report when one is registered)'
+          example: true
+        script:
+          type: string
+          example: |-
+            #!/bin/bash
+            apt-get install -y -qq jq
+        scripts:
+          type: array
+          items:
+            $ref: '#/components/schemas/model.InitScriptStep'
+        templateId:
+          type: string
+          example: initscript-nginx
+        userName:
+          type: string
+          example: cb-user
+          default: cb-user
+    model.InitScriptStep:
+      type: object
+      properties:
+        continueOnError:
+          type: boolean
+          description: ContinueOnError keeps running the next steps when this one fails; the Node then reports ok with a note
+          example: false
+        labelSelector:
+          type: string
+          description: LabelSelector runs the step only on Nodes whose labels match (e.g. "role=gpu"); empty runs everywhere
+          example: role=gpu
+        name:
+          type: string
+          example: install-agent
+        script:
+          type: string
+          example: |-
+            #!/bin/bash
+            apt-get install -y -qq jq
+        timeoutSec:
+          type: integer
+          description: 'TimeoutSec stops the step after this many seconds (0: no limit); a timeout counts as a failure'
+          example: 600
+    model.KeyValue:
+      type: object
+      properties:
+        key:
+          type: string
+        value:
+          type: string
+    model.Location:
+      type: object
+      properties:
+        display:
+          type: string
+        latitude:
+          type: number
+        longitude:
+          type: number
+    model.NodeCreationError:
+      type: object
+      properties:
+        error:
+          type: string
+          description: Error is the error message
+        nodeName:
+          type: string
+          description: NodeName is the name of the Node that failed
+        phase:
+          type: string
+          description: Phase indicates when the error occurred
+        timestamp:
+          type: string
+          description: Timestamp when the error occurred
+    model.NodeInfo:
+      type: object
+      properties:
+        addtionalDetails:
+          type: array
+          items:
+            $ref: '#/components/schemas/model.KeyValue'
+        commandStatus:
+          type: array
+          description: CommandStatus stores the status and history of remote commands executed on this Node
+          items:
+            $ref: '#/components/schemas/model.CommandStatusInfo'
+        connectionConfig:
+          $ref: '#/components/schemas/model.ConnConfig'
+        connectionName:
+          type: string
+        createdTime:
+          type: string
+          description: Created time
+          example: 2022-11-10 23:00:00
+        cspImageName:
+          type: string
+        cspResourceId:
+          type: string
+          description: CspResourceId is resource identifier managed by CSP
+          example: csp-06eb41e14121c550a
+        cspResourceName:
+          type: string
+          description: CspResourceName is name assigned to the CSP resource. This name is internally used to handle the resource.
+          example: we12fawefadf1221edcf
+        cspSpecName:
+          type: string
+        cspSshKeyId:
+          type: string
+        cspSubnetId:
+          type: string
+        cspVNetId:
+          type: string
+        dataDiskIds:
+          type: array
+          items:
+            type: string
+        description:
+          type: string
+        failure:
+          type: object
+          description: |-
+            Failure is the structured form of a creation failure: which class of CSP
+            rejection it was, the zone that was attempted, and whether a retry can
+            plausibly succeed. SystemMessage carries the same failure as one line of
+            text for display; this field is what retry logic reads.
+          allOf:
+          - $ref: '#/components/schemas/model.ProvisioningFailure'
+        id:
+          type: string
+          description: Id is unique identifier for the object
+          example: aws-ap-southeast-1
+        image:
+          $ref: '#/components/schemas/model.ImageSummary'
+        imageId:
+          type: string
+        initScript:
+          $ref: '#/components/schemas/model.InitScriptReq'
+        initScriptMessage:
+          type: string
+        initScriptStatus:
+          type: string
+          description: |-
+            InitScriptStatus and InitScriptMessage are read from the Node's stored init script result (not persisted here);
+            pending means the Node has an init script with reporting on but has not reported yet
+          example: ok
+          enum:
+          - pending
+          - initializing
+          - ok
+          - fail
+        label:
+          type: object
+          additionalProperties:
+            type: string
+        location:
+          $ref: '#/components/schemas/model.Location'
+        name:
+          type: string
+          description: Name is human-readable string to represent the object
+          example: aws-ap-southeast-1
+        networkAgentStatus:
+          type: string
+          description: NetworkAgent status
+          example: '[notInstalled, installing, installed, failed]'
+        networkInterface:
+          type: string
+        nodeGroupId:
+          type: string
+          description: defined if the Node is in a group
+        nodeUserName:
+          type: string
+        nodeUserPassword:
+          type: string
+        privateDNS:
+          type: string
+        privateIP:
+          type: string
+        publicDNS:
+          type: string
+        publicIP:
+          type: string
+        region:
+          type: object
+          description: AWS, ex) {us-east1, us-east1-c} or {ap-northeast-2}
+          allOf:
+          - $ref: '#/components/schemas/model.RegionInfo'
+        resourceType:
+          type: string
+          description: ResourceType is the type of the resource
+        rootDeviceName:
+          type: string
+        rootDiskSize:
+          type: integer
+        rootDiskType:
+          type: string
+        securityGroupIds:
+          type: array
+          items:
+            type: string
+        spec:
+          $ref: '#/components/schemas/model.SpecSummary'
+        specId:
+          type: string
+        sshHostKeyInfo:
+          type: object
+          description: SshHostKeyInfo contains SSH host key information for TOFU (Trust On First Use) verification
+          allOf:
+          - $ref: '#/components/schemas/model.SshHostKeyInfo'
+        sshKeyId:
+          type: string
+        sshPort:
+          type: integer
+        status:
+          type: string
+          description: Required by CB-Tumblebug
+        subnetId:
+          type: string
+        systemMessage:
+          type: string
+          description: Latest system message such as error message
+          example: Failed because ...
+        targetAction:
+          type: string
+        targetStatus:
+          type: string
+        uid:
+          type: string
+          description: Uid is universally unique identifier for the object, used for labelSelector
+          example: wef12awefadf1221edcf
+        vNetId:
+          type: string
+    model.OSArchitecture:
+      type: string
+      enum:
+      - arm32
+      - arm64
+      - arm64_mac
+      - x86_32
+      - x86_64
+      - x86_32_mac
+      - x86_64_mac
+      - s390x
+      - NA
+      - ''
+      x-enum-varnames:
+      - ARM32
+      - ARM64
+      - ARM64_MAC
+      - X86_32
+      - X86_64
+      - X86_32_MAC
+      - X86_64_MAC
+      - S390X
+      - ArchitectureNA
+      - ArchitectureUnknown
+    model.PostScriptPhase:
+      type: object
+      properties:
+        command:
+          type: array
+          description: Command is the list of commands to execute (not needed when TemplateId or Scripts is given)
+          example:
+          - 'client_ip=$(echo $SSH_CLIENT | awk ''{print $1}''); echo SSH client IP is: $client_ip'
+          items:
+            type: string
+        continueOnError:
+          type: boolean
+          description: 'ContinueOnError keeps running the remaining phases when this phase fails (default: false)'
+          example: false
+        env:
+          type: object
+          additionalProperties:
+            type: string
+          description: Env is exported to Command, TemplateId and Scripts
+          example:
+            ROLE: web
+        labelSelector:
+          type: string
+          description: LabelSelector limits execution to nodes matching the selector (e.g. "role=worker")
+          example: role=worker
+        nodeGroupId:
+          type: string
+          description: NodeGroupId limits execution to one nodeGroup
+          example: g1
+        nodeId:
+          type: string
+          description: NodeId limits execution to a single node
+          example: g1-1
+        scripts:
+          type: array
+          description: Scripts runs these steps over SSH (same runner as TemplateId), appended after the template's steps
+          items:
+            $ref: '#/components/schemas/model.InitScriptStep'
+        templateId:
+          type: string
+          description: |-
+            TemplateId runs an init script template over SSH instead of Command: its steps run in order as root with
+            the Node identity (TB_*) and Env exported, exactly like a first-boot init script
+          example: initscript-nginx
+        timeoutMinutes:
+          type: integer
+          description: |-
+            TimeoutMinutes is the timeout for command execution in minutes (default: 30, min: 1, max: 120)
+            If not specified or set to 0, the default timeout (30 minutes) will be used
+          example: 30
+        userName:
+          type: string
+          description: UserName is the SSH username to use for command execution
+          example: cb-user
+    model.PostScriptPhaseResult:
+      type: object
+      properties:
+        phase:
+          type: integer
+          description: Phase is the 1-based execution order
+          example: 1
+        results:
+          type: object
+          description: Results holds per-node command results
+          allOf:
+          - $ref: '#/components/schemas/model.InfraSshCmdResultForAPI'
+        status:
+          type: object
+          description: Status is the aggregated outcome of this phase (Skipped when a previous phase stopped execution)
+          example: Completed
+          allOf:
+          - $ref: '#/components/schemas/model.PostScriptStatus'
+        target:
+          type: string
+          description: Target echoes the scope this phase ran against
+          example: nodeGroupId=control
+    model.PostScriptReq:
+      type: object
+      properties:
+        phases:
+          type: array
+          description: Phases run sequentially; each may target a nodeGroupId, nodeId, or labelSelector
+          items:
+            $ref: '#/components/schemas/model.PostScriptPhase'
+    model.PostScriptStatus:
+      type: string
+      enum:
+      - Skipped
+      - Running
+      - Interrupted
+      - None
+      - Completed
+      - CompletedWithErrors
+      - Failed
+      x-enum-varnames:
+      - PostScriptStatusSkipped
+      - PostScriptStatusRunning
+      - PostScriptStatusInterrupted
+      - PostScriptStatusNone
+      - PostScriptStatusCompleted
+      - PostScriptStatusCompletedWithErrors
+      - PostScriptStatusFailed
+    model.ProvisioningFailure:
+      type: object
+      properties:
+        attemptedZone:
+          type: string
+          description: |-
+            AttemptedZone is the zone CB-Tumblebug actually requested, recorded from
+            the request itself. Authoritative: several CSPs (e.g. Alibaba) never name
+            the zone in their error text.
+          example: us-west-2a
+        class:
+          type: string
+          description: Class is one of the Failure* constants.
+          example: ZoneCapacity
+        cspErrorCode:
+          type: string
+          description: |-
+            CspErrorCode is the provider's own error identifier when one could be
+            extracted (e.g. "InsufficientInstanceCapacity", "STOCKOUT").
+          example: InsufficientInstanceCapacity
+        httpStatus:
+          type: integer
+          example: 500
+        message:
+          type: string
+          description: Message is a single-line human-readable summary.
+        occurredAt:
+          type: string
+        provider:
+          type: string
+          example: aws
+        rawMessage:
+          type: string
+          description: |-
+            RawMessage is the original CSP text after secret redaction, noise
+            trimming and length capping. Kept so an unrecognized failure can still
+            be diagnosed by a human.
+        region:
+          type: string
+          example: us-west-2
+        reportedZone:
+          type: string
+          description: |-
+            ReportedZone is the zone parsed out of the CSP message, when it names one.
+            A mismatch with AttemptedZone means the VM was placed somewhere other than
+            where CB-Tumblebug intended - worth surfacing rather than hiding.
+          example: us-west-2a
+        requestId:
+          type: string
+        retryHint:
+          type: string
+          description: RetryHint is one of the RetryHint* constants.
+          example: differentZone
+        retryable:
+          type: boolean
+          description: |-
+            Retryable reports whether retrying can plausibly succeed without the
+            user changing something (quota increase, different spec).
+          example: true
+        source:
+          type: string
+          example: cb-spider:1024/spider/vm
+        suggestedZones:
+          type: array
+          description: |-
+            SuggestedZones are alternatives the CSP itself offered. Only AWS provides
+            these today; empty for every other provider.
+          example:
+          - us-west-2b
+          - us-west-2c
+          items:
+            type: string
+    model.RegionDetail:
+      type: object
+      properties:
+        description:
+          type: string
+        location:
+          $ref: '#/components/schemas/model.Location'
+        regionId:
+          type: string
+        regionName:
+          type: string
+        representativeZone:
+          type: string
+        zones:
+          type: array
+          items:
+            type: string
+    model.RegionInfo:
+      type: object
+      properties:
+        region:
+          type: string
+          example: us-east-1
+        zone:
+          type: string
+          example: us-east-1a
+    model.RegionZoneInfo:
+      type: object
+      properties:
+        assignedRegion:
+          type: string
+        assignedZone:
+          type: string
+    model.SimpleMsg:
+      type: object
+      properties:
+        message:
+          type: string
+          example: Any message
+    model.SpecSummary:
+      type: object
+      properties:
+        acceleratorCount:
+          type: integer
+          example: 1
+        acceleratorMemoryGB:
+          type: number
+          example: 16.0
+        acceleratorModel:
+          type: string
+          example: NVIDIA Tesla V100
+        acceleratorPartitionSize:
+          type: number
+          example: 0.125
+        acceleratorType:
+          type: string
+          example: GPU
+        costPerHour:
+          type: number
+          example: 0.0416
+        cspSpecName:
+          type: string
+          example: t3.medium
+        memoryGiB:
+          type: number
+          example: 4.0
+        vCPU:
+          type: integer
+          example: 2
+    model.SshCmdResultForAPI:
+      type: object
+      properties:
+        command:
+          type: object
+          additionalProperties:
+            type: string
+        error:
+          type: string
+          description: String representation of error for JSON serialization
+        infraId:
+          type: string
+        nodeId:
+          type: string
+        nodeIp:
+          type: string
+        stderr:
+          type: object
+          additionalProperties:
+            type: string
+        stdout:
+          type: object
+          additionalProperties:
+            type: string
+    model.SshHostKeyInfo:
+      type: object
+      properties:
+        fingerprint:
+          type: string
+          description: Fingerprint is the SHA256 fingerprint of the SSH host key
+          example: SHA256:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+        firstUsedAt:
+          type: string
+          description: FirstUsedAt is the timestamp when the host key was first stored (TOFU moment)
+          example: 2024-01-15 10:30:00+00:00
+        hostKey:
+          type: string
+          description: HostKey is the SSH host public key (base64 encoded)
+        keyType:
+          type: string
+          description: KeyType is the type of the SSH host key (e.g., ssh-rsa, ssh-ed25519, ecdsa-sha2-nistp256)
+          example: ssh-ed25519
+    model.StatusCountInfo:
+      type: object
+      properties:
+        countCreating:
+          type: integer
+          description: CountCreating is for counting Creating
+        countFailed:
+          type: integer
+          description: CountFailed is for counting Failed
+        countRebooting:
+          type: integer
+          description: CountRebooting is for counting Rebooting
+        countReconciling:
+          type: integer
+          description: CountReconciling is for counting Reconciling
+        countRegistering:
+          type: integer
+          description: CountRegistering is for counting Registering
+        countResuming:
+          type: integer
+          description: CountResuming is for counting Resuming
+        countRunning:
+          type: integer
+          description: CountRunning is for counting Running
+        countSuspended:
+          type: integer
+          description: CountSuspended is for counting Suspended
+        countSuspending:
+          type: integer
+          description: CountSuspending is for counting Suspending
+        countTerminated:
+          type: integer
+          description: CountTerminated is for counting Terminated
+        countTerminating:
+          type: integer
+          description: CountTerminating is for counting Terminating
+        countTotal:
+          type: integer
+          description: CountTotal is for Total Nodes
+        countUndefined:
+          type: integer
+          description: CountUndefined is for counting Undefined
