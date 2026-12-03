@@ -57,6 +57,7 @@ type SchemaModel struct {
 	Properties  map[string]SchemaModel `yaml:"properties"`
 	Items       *SchemaModel           `yaml:"items,omitempty"`
 	Ref         string                 `yaml:"$ref,omitempty"`
+	AllOf       []SchemaModel          `yaml:"allOf,omitempty"`
 	Description string                 `yaml:"description,omitempty"`
 	Default     interface{}            `yaml:"default,omitempty"`
 	Enum        []string               `yaml:"enum,omitempty"`
@@ -80,22 +81,16 @@ type Response struct {
 	Schema      *SchemaModel `yaml:"schema,omitempty"`
 }
 
-type ParameterSchema struct {
-	Ref   string       `yaml:"$ref"`
-	Items *SchemaModel `yaml:"items,omitempty"`
-	Type  string       `yaml:"type,omitempty"`
-}
-
 type Parameter struct {
-	Name        string           `yaml:"name"`
-	In          string           `yaml:"in"`
-	Required    bool             `yaml:"required"`
-	Type        string           `yaml:"type"`
-	Schema      *ParameterSchema `yaml:"schema,omitempty"`
-	Description string           `yaml:"description,omitempty"`
-	Default     interface{}      `yaml:"default,omitempty"`
-	Enum        []string         `yaml:"enum,omitempty"`
-	Example     interface{}      `yaml:"example,omitempty"`
+	Name        string       `yaml:"name"`
+	In          string       `yaml:"in"`
+	Required    bool         `yaml:"required"`
+	Type        string       `yaml:"type"`
+	Schema      *SchemaModel `yaml:"schema,omitempty"`
+	Description string       `yaml:"description,omitempty"`
+	Default     interface{}  `yaml:"default,omitempty"`
+	Enum        []string     `yaml:"enum,omitempty"`
+	Example     interface{}  `yaml:"example,omitempty"`
 }
 
 func normalizeURL(url string) string {
@@ -177,62 +172,174 @@ func joinPaths(basePath, endpoint string) string {
 	return basePath + "/" + endpoint
 }
 
+// applySchemaOverrides copies non-empty metadata fields from src onto dst.
+func applySchemaOverrides(dst *SchemaModel, src SchemaModel) {
+	if src.Description != "" {
+		dst.Description = src.Description
+	}
+	if src.Default != nil {
+		dst.Default = src.Default
+	}
+	if len(src.Enum) > 0 {
+		dst.Enum = src.Enum
+	}
+	if src.Example != nil {
+		dst.Example = src.Example
+	}
+}
+
+// appendUniqueRequired returns dst plus the required field names from src
+// that dst lacks. It always returns a new slice so a slice shared with the
+// definitions map is never written through.
+func appendUniqueRequired(dst, src []string) []string {
+	if len(src) == 0 {
+		return dst
+	}
+	out := make([]string, 0, len(dst)+len(src))
+	seen := make(map[string]bool, len(dst)+len(src))
+	for _, r := range dst {
+		seen[r] = true
+		out = append(out, r)
+	}
+	for _, r := range src {
+		if !seen[r] {
+			seen[r] = true
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// mergeSchema combines add into base for allOf schema composition. A
+// property or item schema present on both sides is merged recursively, so a
+// later part that only refines a field (e.g. adds a description) keeps the
+// earlier part's type and nested properties.
+func mergeSchema(base, add SchemaModel) SchemaModel {
+	if base.Type == "" && add.Type != "" {
+		base.Type = add.Type
+	}
+	if len(add.Properties) > 0 {
+		props := make(map[string]SchemaModel, len(base.Properties)+len(add.Properties))
+		for name, prop := range base.Properties {
+			props[name] = prop
+		}
+		for name, prop := range add.Properties {
+			if existing, ok := props[name]; ok {
+				prop = mergeSchema(existing, prop)
+			}
+			props[name] = prop
+		}
+		base.Properties = props
+	}
+	base.Required = appendUniqueRequired(base.Required, add.Required)
+	if add.Items != nil {
+		item := *add.Items
+		if base.Items != nil {
+			item = mergeSchema(*base.Items, item)
+		}
+		base.Items = &item
+	}
+	applySchemaOverrides(&base, add)
+	return base
+}
+
+// cycleStub stands in for a $ref that points back into the chain being
+// resolved. It keeps the definition's own type so a self-referencing array
+// is not reported as an object.
+func cycleStub(def, site SchemaModel) SchemaModel {
+	typ := def.Type
+	if typ == "" {
+		if def.Items != nil {
+			typ = "array"
+		} else {
+			typ = "object"
+		}
+	}
+	stub := SchemaModel{Type: typ}
+	applySchemaOverrides(&stub, site)
+	return stub
+}
+
+// resolveSchema recursively expands $ref and allOf schemas without mutating definitions.
+func resolveSchema(schema SchemaModel, definitions map[string]SchemaModel, visited map[string]bool) SchemaModel {
+	if schema.Ref != "" {
+		parts := strings.Split(schema.Ref, "/")
+		defName := parts[len(parts)-1]
+		if visited[defName] {
+			return cycleStub(definitions[defName], schema)
+		}
+		visited[defName] = true
+		defer delete(visited, defName)
+
+		resolved := resolveSchema(definitions[defName], definitions, visited)
+		applySchemaOverrides(&resolved, schema)
+		resolved.Ref = ""
+		resolved.AllOf = nil
+		return resolved
+	}
+
+	if len(schema.AllOf) > 0 {
+		merged := SchemaModel{}
+		for _, entry := range schema.AllOf {
+			merged = mergeSchema(merged, resolveSchema(entry, definitions, visited))
+		}
+		// An example or default taken from one part describes only that
+		// part, so it must not stand for a schema built from several.
+		if len(schema.AllOf) > 1 || len(schema.Properties) > 0 || schema.Items != nil {
+			merged.Example = nil
+			merged.Default = nil
+		}
+		// Fields written next to allOf (properties, required, items and
+		// metadata) form one more part, applied last.
+		own := schema
+		own.AllOf = nil
+		merged = mergeSchema(merged, resolveSchema(own, definitions, visited))
+		if merged.Type == "" {
+			if len(merged.Properties) > 0 {
+				merged.Type = "object"
+			} else if merged.Items != nil {
+				merged.Type = "array"
+			}
+		}
+		merged.Ref = ""
+		merged.AllOf = nil
+		return merged
+	}
+
+	resolved := schema
+	resolved.Ref = ""
+	resolved.AllOf = nil
+	resolved.Properties = nil
+	resolved.Items = nil
+
+	if len(schema.Properties) > 0 {
+		props := make(map[string]SchemaModel, len(schema.Properties))
+		for name, prop := range schema.Properties {
+			props[name] = resolveSchema(prop, definitions, visited)
+		}
+		resolved.Properties = props
+	}
+	if schema.Items != nil {
+		resolvedItem := resolveSchema(*schema.Items, definitions, visited)
+		resolved.Items = &resolvedItem
+	}
+	if resolved.Type == "" {
+		if len(resolved.Properties) > 0 {
+			resolved.Type = "object"
+		} else if resolved.Items != nil {
+			resolved.Type = "array"
+		}
+	}
+
+	return resolved
+}
+
 // resolveSchemaRef recursively inlines $ref references in a schema so callers
 // work with a self-contained tree. Per-property overrides (description/default/
 // enum/example) from the referencing site take precedence over the referenced
 // definition.
 func resolveSchemaRef(ref string, definitions map[string]SchemaModel) SchemaModel {
-	parts := strings.Split(ref, "/")
-	defName := parts[len(parts)-1]
-	schema := definitions[defName]
-
-	for name, prop := range schema.Properties {
-		if prop.Ref != "" {
-			resolved := resolveSchemaRef(prop.Ref, definitions)
-
-			if prop.Description != "" {
-				resolved.Description = prop.Description
-			}
-			if prop.Default != nil {
-				resolved.Default = prop.Default
-			}
-			if len(prop.Enum) > 0 {
-				resolved.Enum = prop.Enum
-			}
-			if prop.Example != nil {
-				resolved.Example = prop.Example
-			}
-			schema.Properties[name] = resolved
-		} else if prop.Items != nil && prop.Items.Ref != "" {
-			resolvedItem := resolveSchemaRef(prop.Items.Ref, definitions)
-
-			if prop.Items.Description != "" {
-				resolvedItem.Description = prop.Items.Description
-			}
-			if prop.Items.Default != nil {
-				resolvedItem.Default = prop.Items.Default
-			}
-			if len(prop.Items.Enum) > 0 {
-				resolvedItem.Enum = prop.Items.Enum
-			}
-			if prop.Items.Example != nil {
-				resolvedItem.Example = prop.Items.Example
-			}
-			prop.Items = &resolvedItem
-			prop.Type = "array"
-			schema.Properties[name] = prop
-		}
-	}
-
-	if schema.Type == "" {
-		if len(schema.Properties) > 0 {
-			schema.Type = "object"
-		} else if schema.Items != nil {
-			schema.Type = "array"
-		}
-	}
-
-	return schema
+	return resolveSchema(SchemaModel{Ref: ref}, definitions, map[string]bool{})
 }
 
 func generateExampleValue(schema SchemaModel) interface{} {
@@ -378,18 +485,12 @@ func successResponse(responses map[string]Response) (Response, bool) {
 }
 
 // resolveResponseSchema resolves a response body schema into a fully-expanded
-// SchemaModel, following $ref both for a direct object and for an array of
-// objects. Inline schemas are returned as-is.
+// SchemaModel, following $ref and allOf for objects, arrays, and inline schemas.
 func resolveResponseSchema(schema *SchemaModel, definitions map[string]SchemaModel) SchemaModel {
-	switch {
-	case schema.Ref != "":
-		return resolveSchemaRef(schema.Ref, definitions)
-	case schema.Type == "array" && schema.Items != nil && schema.Items.Ref != "":
-		resolvedItem := resolveSchemaRef(schema.Items.Ref, definitions)
-		return SchemaModel{Type: "array", Items: &resolvedItem}
-	default:
-		return *schema
+	if schema == nil {
+		return SchemaModel{}
 	}
+	return resolveSchema(*schema, definitions, map[string]bool{})
 }
 
 // processEndpoint walks a SwaggerSpec, locates the target endpoint+method, and
@@ -436,11 +537,15 @@ func processEndpoint(connectionID string, spec *SwaggerSpec, targetEndpoint, tar
 				case "query":
 					querySchema[param.Name] = parameterToMap(param)
 				case "body":
-					if param.Schema == nil || param.Schema.Ref == "" {
+					if param.Schema == nil {
 						continue
 					}
-					bodySchema := resolveSchemaRef(param.Schema.Ref, spec.Definitions)
-					specMap["body_params_schema"] = schemaToMap(bodySchema)
+					bodySchema := resolveSchema(*param.Schema, spec.Definitions, map[string]bool{})
+					bodyMap := schemaToMap(bodySchema)
+					if len(bodyMap) == 0 {
+						continue
+					}
+					specMap["body_params_schema"] = bodyMap
 					if example := generateRequestBodyExample(bodySchema); example != "" {
 						specMap["request_body"] = example
 					}
