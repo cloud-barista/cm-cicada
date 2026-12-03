@@ -148,6 +148,249 @@ func TestProcessEndpointNoResponseSchema(t *testing.T) {
 	}
 }
 
+func TestProcessEndpointResponseSchemaAllOf(t *testing.T) {
+	const swaggerDoc = `
+basePath: /beetle/api
+paths:
+  /migration/ns/{nsId}/infra:
+    post:
+      operationId: migrateInfra
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/ApiResponseMigrateInfra'
+definitions:
+  ApiResponseMigrateInfra:
+    type: object
+    properties:
+      success: { type: boolean }
+      message: { type: string }
+      error: { type: string }
+      data:
+        description: Contains the actual response data
+        allOf:
+          - $ref: '#/definitions/MigrateInfraResponse'
+  MigrateInfraResponse:
+    type: object
+    properties:
+      id: { type: string }
+      creationErrors:
+        description: Creation errors
+        allOf:
+          - $ref: '#/definitions/InfraCreationErrors'
+      postScriptStatus:
+        description: Overall post-script status
+        example: Completed
+        allOf:
+          - $ref: '#/definitions/PostScriptStatus'
+      node:
+        type: array
+        items:
+          $ref: '#/definitions/NodeInfo'
+  InfraCreationErrors:
+    type: object
+    properties:
+      failureCount: { type: integer }
+  PostScriptStatus:
+    type: string
+    enum: [Pending, Running, Completed]
+    example: Pending
+  NodeInfo:
+    type: object
+    properties:
+      id: { type: string }
+      region:
+        allOf:
+          - $ref: '#/definitions/RegionInfo'
+  RegionInfo:
+    type: object
+    properties:
+      region: { type: string }
+      zone: { type: string }
+`
+	var spec SwaggerSpec
+	if err := yaml.Unmarshal([]byte(swaggerDoc), &spec); err != nil {
+		t.Fatalf("unmarshal swagger: %v", err)
+	}
+
+	tc, err := processEndpoint("beetle_api", &spec, "/migration/ns/{nsId}/infra", "POST")
+	if err != nil {
+		t.Fatalf("processEndpoint: %v", err)
+	}
+
+	rs, ok := tc.Spec["response_schema"].(map[string]any)
+	if !ok {
+		t.Fatalf("response_schema missing or wrong type: %T", tc.Spec["response_schema"])
+	}
+	props, ok := rs["properties"].(map[string]any)
+	if !ok {
+		t.Fatalf("response_schema.properties missing or wrong type: %T", rs["properties"])
+	}
+
+	data, ok := props["data"].(map[string]any)
+	if !ok {
+		t.Fatalf("data missing or wrong type: %T", props["data"])
+	}
+	if data["type"] != "object" {
+		t.Errorf("data.type = %v, want object", data["type"])
+	}
+	if data["description"] != "Contains the actual response data" {
+		t.Errorf("data.description = %v, want preserved description", data["description"])
+	}
+	dataProps, ok := data["properties"].(map[string]any)
+	if !ok {
+		t.Fatalf("data.properties missing or wrong type: %T", data["properties"])
+	}
+	if _, ok := dataProps["id"]; !ok {
+		t.Errorf("data.properties missing id; got %v", keysOf(dataProps))
+	}
+
+	creationErrors, ok := dataProps["creationErrors"].(map[string]any)
+	if !ok {
+		t.Fatalf("creationErrors missing or wrong type: %T", dataProps["creationErrors"])
+	}
+	if _, ok := creationErrors["properties"].(map[string]any); !ok {
+		t.Errorf("creationErrors.properties not resolved: %v", creationErrors)
+	}
+
+	postScriptStatus, ok := dataProps["postScriptStatus"].(map[string]any)
+	if !ok {
+		t.Fatalf("postScriptStatus missing or wrong type: %T", dataProps["postScriptStatus"])
+	}
+	if postScriptStatus["type"] != "string" {
+		t.Errorf("postScriptStatus.type = %v, want string", postScriptStatus["type"])
+	}
+	if postScriptStatus["example"] != "Completed" {
+		t.Errorf("postScriptStatus.example = %v, want Completed", postScriptStatus["example"])
+	}
+
+	node, ok := dataProps["node"].(map[string]any)
+	if !ok {
+		t.Fatalf("node missing or wrong type: %T", dataProps["node"])
+	}
+	nodeItems, ok := node["items"].(map[string]any)
+	if !ok {
+		t.Fatalf("node.items missing or wrong type: %T", node["items"])
+	}
+	nodeProps, ok := nodeItems["properties"].(map[string]any)
+	if !ok {
+		t.Fatalf("node.items.properties missing or wrong type: %T", nodeItems["properties"])
+	}
+	region, ok := nodeProps["region"].(map[string]any)
+	if !ok {
+		t.Fatalf("node.items.properties.region missing or wrong type: %T", nodeProps["region"])
+	}
+	if _, ok := region["properties"].(map[string]any); !ok {
+		t.Errorf("node.items.properties.region.properties not resolved: %v", region)
+	}
+}
+
+func TestProcessEndpointResponseSchemaTopLevelAllOf(t *testing.T) {
+	const swaggerDoc = `
+basePath: /api
+paths:
+  /combined:
+    get:
+      operationId: getCombined
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+              - $ref: '#/definitions/BaseObj'
+              - type: object
+                properties:
+                  extra: { type: string }
+definitions:
+  BaseObj:
+    type: object
+    properties:
+      id: { type: string }
+`
+	var spec SwaggerSpec
+	if err := yaml.Unmarshal([]byte(swaggerDoc), &spec); err != nil {
+		t.Fatalf("unmarshal swagger: %v", err)
+	}
+
+	tc, err := processEndpoint("x", &spec, "/combined", "GET")
+	if err != nil {
+		t.Fatalf("processEndpoint: %v", err)
+	}
+
+	rs, ok := tc.Spec["response_schema"].(map[string]any)
+	if !ok {
+		t.Fatalf("response_schema missing or wrong type: %T", tc.Spec["response_schema"])
+	}
+	if rs["type"] != "object" {
+		t.Errorf("response_schema.type = %v, want object", rs["type"])
+	}
+	props, ok := rs["properties"].(map[string]any)
+	if !ok {
+		t.Fatalf("response_schema.properties missing or wrong type: %T", rs["properties"])
+	}
+	if _, ok := props["id"]; !ok {
+		t.Errorf("missing id from BaseObj; got %v", keysOf(props))
+	}
+	if _, ok := props["extra"]; !ok {
+		t.Errorf("missing extra from inline allOf schema; got %v", keysOf(props))
+	}
+}
+
+func TestResolveSchemaCycleAndSharedRef(t *testing.T) {
+	defs := map[string]SchemaModel{
+		"Node": {
+			Type: "object",
+			Properties: map[string]SchemaModel{
+				"name": {Type: "string"},
+				"next": {Ref: "#/definitions/Node"},
+				"child": {
+					AllOf: []SchemaModel{
+						{Ref: "#/definitions/Node"},
+					},
+				},
+			},
+		},
+		"Shared": {
+			Type: "object",
+			Properties: map[string]SchemaModel{
+				"code": {Type: "string"},
+			},
+		},
+		"Parent": {
+			Type: "object",
+			Properties: map[string]SchemaModel{
+				"primary":   {Ref: "#/definitions/Shared"},
+				"secondary": {AllOf: []SchemaModel{{Ref: "#/definitions/Shared"}}},
+			},
+		},
+	}
+
+	nodeResolved := resolveSchemaRef("#/definitions/Node", defs)
+	if nodeResolved.Type != "object" {
+		t.Fatalf("nodeResolved.Type = %v, want object", nodeResolved.Type)
+	}
+	if _, ok := nodeResolved.Properties["name"]; !ok {
+		t.Error("nodeResolved missing name")
+	}
+	if next, ok := nodeResolved.Properties["next"]; !ok || next.Type != "object" {
+		t.Errorf("self-ref next = %+v, want object placeholder", next)
+	}
+	if child, ok := nodeResolved.Properties["child"]; !ok || child.Type != "object" {
+		t.Errorf("self-ref child = %+v, want object placeholder", child)
+	}
+
+	parentResolved := resolveSchemaRef("#/definitions/Parent", defs)
+	primary := parentResolved.Properties["primary"]
+	secondary := parentResolved.Properties["secondary"]
+	if _, ok := primary.Properties["code"]; !ok {
+		t.Errorf("primary Shared ref was not expanded: %+v", primary)
+	}
+	if _, ok := secondary.Properties["code"]; !ok {
+		t.Errorf("secondary Shared allOf ref was not expanded: %+v", secondary)
+	}
+}
+
 func keysOf(m map[string]any) []string {
 	ks := make([]string, 0, len(m))
 	for k := range m {
