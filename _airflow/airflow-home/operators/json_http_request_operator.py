@@ -81,6 +81,46 @@ def extract_jsonpath_value(data: str, path: str):
     return [m.value for m in matches]
 
 
+def template_refs_in_string(template: str) -> list:
+    """Tell, for each "${...}" reference of a body template, whether it sits
+    inside a JSON string literal of the template.
+
+    The template is not parsed as JSON (it is not JSON until substituted), so
+    the quotes of the text between references are followed instead: an
+    unescaped '"' opens or closes a string, and a backslash inside a string
+    escapes the next character.
+    """
+    in_string = False
+    escaped = False
+    result = []
+    pos = 0
+    for match in TEMPLATE_REF_PATTERN.finditer(template):
+        for ch in template[pos:match.start()]:
+            if escaped:
+                escaped = False
+            elif in_string and ch == '\\':
+                escaped = True
+            elif ch == '"':
+                in_string = not in_string
+        result.append(in_string)
+        pos = match.end()
+    return result
+
+
+def substitute_template_value(value, in_string: bool) -> str:
+    """Render an upstream value for a body template reference.
+
+    Inside a JSON string the value is written as the escaped content of that
+    string, so quotes, backslashes and newlines in it keep the body valid JSON.
+    Outside a string a non-string value is written as JSON and a string as it
+    is, as before.
+    """
+    if in_string:
+        text = value if isinstance(value, str) else json.dumps(value)
+        return json.dumps(text)[1:-1]
+    return value if isinstance(value, str) else json.dumps(value)
+
+
 class JsonHttpRequestOperator(BaseOperator):
     def __init__(self, http_conn_id: str, method: str, endpoint: str, xcom_task: str = "",
                  xcom_path: str = "", data_template: str = "", xcom_task_ids: dict = None,
@@ -99,6 +139,8 @@ class JsonHttpRequestOperator(BaseOperator):
     def render_body_template(self, context) -> str:
         # Replace each "${<task>.<jsonpath>}" reference with the matching item of
         # that task's result, composing a request body from multiple upstream tasks.
+        in_string = iter(template_refs_in_string(self.data_template))
+
         def replace(match):
             ref = match.group(1).strip()
             task_name, sep, path = ref.partition('.')
@@ -111,7 +153,7 @@ class JsonHttpRequestOperator(BaseOperator):
                 raise ValueError(
                     f"No xcom data found for task '{task_name}' (task_id='{task_id}')")
             value = extract_jsonpath_value(str(xcom_data[0]), path)
-            return value if isinstance(value, str) else json.dumps(value)
+            return substitute_template_value(value, next(in_string))
 
         return TEMPLATE_REF_PATTERN.sub(replace, self.data_template)
 
