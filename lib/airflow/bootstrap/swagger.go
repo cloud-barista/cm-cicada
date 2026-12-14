@@ -326,6 +326,16 @@ func fetchAndParseYAML(connection model.Connection, swaggerYAMLEndpoint string) 
 		return nil, err
 	}
 
+	// An error page decodes as an empty document, which would leave every task
+	// component of the module without schemas; report the status instead.
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		body := strings.TrimSpace(string(responseBody))
+		if len(body) > 200 {
+			body = body[:200] + "..."
+		}
+		return nil, fmt.Errorf("GET %s: HTTP %d: %s", url, resp.StatusCode, body)
+	}
+
 	return parseSpec(responseBody)
 }
 
