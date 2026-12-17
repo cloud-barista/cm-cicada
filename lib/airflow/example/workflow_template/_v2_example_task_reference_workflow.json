@@ -1,0 +1,51 @@
+{
+  "spec_version": "1.0",
+  "name": "_v2_example_task_reference_workflow",
+  "data": {
+    "description": "[V2 Sample] Three ways to pass a task result: the whole result, one item of it, and a body composed of several values",
+    "task_groups": [
+      {
+        "name": "example_task_reference",
+        "description": "Pass the result of GET /example/data to the next tasks in three ways; POST /example/echo returns the body it received",
+        "tasks": [
+          {
+            "name": "fetch_sample_data",
+            "task_component": "_v2_example_get_data",
+            "spec": {},
+            "dependencies": []
+          },
+          {
+            "name": "echo_whole_result",
+            "task_component": "_v2_example_post_echo_xcom",
+            "spec": {
+              "request_body": "fetch_sample_data"
+            },
+            "dependencies": [
+              "fetch_sample_data"
+            ]
+          },
+          {
+            "name": "echo_one_item",
+            "task_component": "_v2_example_post_echo_xcom",
+            "spec": {
+              "request_body": "fetch_sample_data.payload"
+            },
+            "dependencies": [
+              "fetch_sample_data"
+            ]
+          },
+          {
+            "name": "echo_composed_fields",
+            "task_component": "_v2_example_post_echo_fields",
+            "spec": {
+              "request_body": "{\n  \"id\": \"${fetch_sample_data.$.id}\",\n  \"name\": \"${fetch_sample_data.$.name}\",\n  \"value\": ${fetch_sample_data.$.payload.value}\n}"
+            },
+            "dependencies": [
+              "fetch_sample_data"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
