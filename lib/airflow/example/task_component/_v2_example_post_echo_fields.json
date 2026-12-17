@@ -1,0 +1,55 @@
+{
+  "name": "_v2_example_post_echo_fields",
+  "description": "[V2 Sample] POST to the cm-cicada example API with described body fields; each field can take a value from an earlier task",
+  "type": "http",
+  "spec": {
+    "api_connection_id": "cicada_api",
+    "method": "POST",
+    "endpoint": "/cicada/example/echo",
+    "body_params_schema": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "value"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Record id"
+        },
+        "name": {
+          "type": "string",
+          "description": "Record name"
+        },
+        "value": {
+          "type": "integer",
+          "description": "A number taken from the record"
+        }
+      }
+    },
+    "request_body": "{\n  \"id\": \"\",\n  \"name\": \"\",\n  \"value\": 0\n}",
+    "response_schema": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "value"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Record id"
+        },
+        "name": {
+          "type": "string",
+          "description": "Record name"
+        },
+        "value": {
+          "type": "integer",
+          "description": "A number taken from the record"
+        }
+      }
+    }
+  }
+}

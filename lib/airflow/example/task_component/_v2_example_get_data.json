@@ -5,6 +5,35 @@
   "spec": {
     "api_connection_id": "cicada_api",
     "method": "GET",
-    "endpoint": "/cicada/example/data"
+    "endpoint": "/cicada/example/data",
+    "response_schema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Record id",
+          "example": "example-001"
+        },
+        "name": {
+          "type": "string",
+          "description": "Record name",
+          "example": "sample-record"
+        },
+        "payload": {
+          "type": "object",
+          "description": "Nested values",
+          "properties": {
+            "value": {
+              "type": "integer",
+              "example": 42
+            },
+            "tag": {
+              "type": "string",
+              "example": "demo"
+            }
+          }
+        }
+      }
+    }
   }
 }
