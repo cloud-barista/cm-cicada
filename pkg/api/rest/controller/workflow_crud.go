@@ -2,13 +2,29 @@ package controller
 
 import (
 	"net/http"
+	"strings"
 
+	"github.com/cloud-barista/cm-cicada/dao"
+	"github.com/cloud-barista/cm-cicada/lib/config"
 	"github.com/cloud-barista/cm-cicada/pkg/api/rest/common"
 	"github.com/cloud-barista/cm-cicada/pkg/api/rest/model"
 	"github.com/cloud-barista/cm-cicada/pkg/api/rest/service"
 	"github.com/labstack/echo/v4"
 	"github.com/mitchellh/mapstructure"
 )
+
+// workflowUsesBashTask checks if any task in the request references a bash component.
+func workflowUsesBashTask(req model.CreateWorkflowReq) bool {
+	for _, tg := range req.Data.TaskGroups {
+		for _, t := range tg.Tasks {
+			tc := dao.TaskComponentGetByName(t.TaskComponent)
+			if tc != nil && strings.EqualFold(strings.TrimSpace(tc.Type), "bash") {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // CreateWorkflow godoc
 //
@@ -44,6 +60,10 @@ func CreateWorkflow(c echo.Context) error {
 	err = decoder.Decode(data)
 	if err != nil {
 		return common.ReturnErrorMsg(c, err.Error())
+	}
+
+	if !config.IsBashTaskAllowed() && workflowUsesBashTask(createWorkflowReq) {
+		return c.JSONPretty(http.StatusForbidden, common.ErrorResponse{Error: bashTaskDisabledMsg}, " ")
 	}
 
 	svc := service.NewWorkflowService()
@@ -219,6 +239,10 @@ func UpdateWorkflow(c echo.Context) error {
 	err = decoder.Decode(data)
 	if err != nil {
 		return common.ReturnErrorMsg(c, err.Error())
+	}
+
+	if !config.IsBashTaskAllowed() && workflowUsesBashTask(updateWorkflowReq) {
+		return c.JSONPretty(http.StatusForbidden, common.ErrorResponse{Error: bashTaskDisabledMsg}, " ")
 	}
 
 	wfId, err := requireParam(c, "wfId", "wfId")

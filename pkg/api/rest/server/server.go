@@ -1,17 +1,19 @@
 package server
 
 import (
+	"crypto/subtle"
 	"fmt"
-	"github.com/cloud-barista/cm-cicada/common"
-	"github.com/cloud-barista/cm-cicada/pkg/api/rest/middlewares"
-	"github.com/cloud-barista/cm-cicada/pkg/api/rest/route"
 	"net"
 	"strings"
 
+	"github.com/cloud-barista/cm-cicada/common"
 	"github.com/cloud-barista/cm-cicada/lib/config"
 	_ "github.com/cloud-barista/cm-cicada/pkg/api/rest/docs" // Cicada Documentation
+	"github.com/cloud-barista/cm-cicada/pkg/api/rest/middlewares"
+	"github.com/cloud-barista/cm-cicada/pkg/api/rest/route"
 	"github.com/jollaman999/utils/logger"
 	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v4/middleware"
 )
 
 const (
@@ -56,6 +58,28 @@ func Init() {
 
 	e.Use(middlewares.CustomLogger())
 
+	if config.IsAPIAuthEnabled() {
+		expectedUser := config.CMCicadaConfig.CMCicada.API.Username
+		expectedPass := config.CMCicadaConfig.CMCicada.API.Password
+		if expectedUser == "" || expectedPass == "" {
+			logger.Panicln(logger.ERROR, true, "API auth is enabled but username or password is empty")
+		}
+		e.Use(middleware.BasicAuthWithConfig(middleware.BasicAuthConfig{
+			Skipper: func(c echo.Context) bool {
+				p := c.Request().URL.Path
+				if p == "" || p == "/" || p == "/cicada" || p == "/cicada/" || p == "/cicada/readyz" {
+					return true
+				}
+				return strings.HasPrefix(p, "/cicada/api")
+			},
+			Validator: func(username, password string, c echo.Context) (bool, error) {
+				userOK := subtle.ConstantTimeCompare([]byte(username), []byte(expectedUser)) == 1
+				passOK := subtle.ConstantTimeCompare([]byte(password), []byte(expectedPass)) == 1
+				return userOK && passOK, nil
+			},
+		}))
+	}
+
 	// Hide Echo Banner
 	e.HideBanner = true
 
@@ -80,6 +104,6 @@ func Init() {
 	fmt.Printf(noticeColor, apiDocsDashboard)
 	fmt.Println("\n ")
 
-	err := e.Start(":" + config.CMCicadaConfig.CMCicada.Listen.Port)
+	err := e.Start(config.CMCicadaConfig.CMCicada.Listen.Host + ":" + config.CMCicadaConfig.CMCicada.Listen.Port)
 	logger.Panicln(logger.ERROR, true, err)
 }

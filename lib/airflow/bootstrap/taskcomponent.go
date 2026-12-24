@@ -94,6 +94,10 @@ func TaskComponentInit() error {
 //  3. V1 Swagger fetch: introspect remote spec (legacy path).
 func buildTaskComponent(configFile ConfigFile) (*model.TaskComponent, error) {
 	if configFile.Type != "" {
+		if strings.EqualFold(strings.TrimSpace(configFile.Type), "bash") && !config.IsBashTaskAllowed() {
+			logger.Println(logger.WARN, true, "skipping bash sample task component "+configFile.Name+": bash task type is disabled")
+			return nil, nil
+		}
 		return buildTaskComponentV2(configFile)
 	}
 
@@ -185,6 +189,10 @@ func buildTaskComponentFromExtra(extra map[string]any) (*model.TaskComponent, er
 	typeID, ok := findTypeByOperator(operatorClass)
 	if !ok {
 		return nil, fmt.Errorf("no catalog task type matches operator class: %s", operatorClass)
+	}
+	if strings.EqualFold(strings.TrimSpace(typeID), "bash") && !config.IsBashTaskAllowed() {
+		logger.Println(logger.WARN, true, "skipping bash sample task component: bash task type is disabled")
+		return nil, nil
 	}
 
 	specMap := model.Spec{}

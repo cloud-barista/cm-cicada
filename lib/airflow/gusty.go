@@ -302,13 +302,30 @@ func writeGustyYAMLs(workflow *model.Workflow) error {
 	return nil
 }
 
+// safeSubPath joins a single path segment onto baseDir and rejects traversal attempts.
+func safeSubPath(baseDir, segment string) (string, error) {
+	if segment == "" || segment == "." || segment == ".." || strings.ContainsAny(segment, "/\\") {
+		return "", errors.New("invalid path segment: " + segment)
+	}
+	cleanBase := filepath.Clean(baseDir)
+	joined := filepath.Clean(filepath.Join(cleanBase, segment))
+	rel, err := filepath.Rel(cleanBase, joined)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", errors.New("path escapes base directory: " + segment)
+	}
+	return joined, nil
+}
+
 func ensureWorkflowDir(workflow *model.Workflow) (string, error) {
 	// 워크플로우 전용 DAG 디렉터리를 보장한다.
 	dagID := workflow.ID
 	if workflow.WorkflowKey != "" {
 		dagID = workflow.WorkflowKey
 	}
-	dagDir := filepath.Clean(filepath.Join(config.CMCicadaConfig.CMCicada.DAGDirectoryHost, dagID))
+	dagDir, err := safeSubPath(config.CMCicadaConfig.CMCicada.DAGDirectoryHost, dagID)
+	if err != nil {
+		return "", err
+	}
 
 	if err := fileutil.CreateDirIfNotExist(dagDir); err != nil {
 		return "", errors.New("failed to create the Workflow directory (Workflow ID=" + workflow.ID +
@@ -406,7 +423,10 @@ func writeTaskGroupYAML(
 	if tgDirName == "" {
 		tgDirName = tg.Name
 	}
-	tgDir := filepath.Clean(filepath.Join(dagDir, tgDirName))
+	tgDir, err := safeSubPath(dagDir, tgDirName)
+	if err != nil {
+		return err
+	}
 	expectedTaskGroupDirs[filepath.Clean(tgDir)] = struct{}{}
 	if err := fileutil.CreateDirIfNotExist(tgDir); err != nil {
 		return err
@@ -461,7 +481,10 @@ func writeTaskYAML(
 	if taskFileName == "" {
 		taskFileName = t.Name
 	}
-	filePath := filepath.Clean(filepath.Join(tgDir, taskFileName+".yml"))
+	filePath, err := safeSubPath(tgDir, taskFileName+".yml")
+	if err != nil {
+		return err
+	}
 	expectedTaskFilePaths[filepath.Clean(filePath)] = struct{}{}
 
 	if err := writeModelToYAMLFile(taskOptions, filePath); err != nil {
@@ -584,6 +607,9 @@ func buildHTTPTaskOptions(
 }
 
 func buildBashTaskOptions(typeDef catalog.TaskTypeDef, c *model.TaskComponent, t model.Task) (map[string]any, error) {
+	if !config.IsBashTaskAllowed() {
+		return nil, errors.New("bash task type is disabled; set CICADA_ALLOW_BASH_TASK=true to enable")
+	}
 	merged := mergeSpecs(c.Spec, t.Spec)
 	cmd := specString(merged, "bash_command")
 	if cmd == "" {
