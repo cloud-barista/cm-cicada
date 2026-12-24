@@ -40,8 +40,19 @@ type cmCicadaConfig struct {
 		DAGDirectoryHost      string `yaml:"dag_directory_host"`
 		DAGDirectoryContainer string `yaml:"dag_directory_container"`
 		Listen                struct {
+			Host string `yaml:"host"`
 			Port string `yaml:"port"`
 		} `yaml:"listen"`
+		Security struct {
+			AllowBashTask string `yaml:"allow_bash_task"`
+		} `yaml:"security"`
+		API struct {
+			Auth struct {
+				Enabled string `yaml:"enabled"`
+			} `yaml:"auth"`
+			Username string `yaml:"username"`
+			Password string `yaml:"password"`
+		} `yaml:"api"`
 	} `yaml:"cm-cicada"`
 }
 
@@ -156,7 +167,81 @@ func checkCMCicadaConfigFile() error {
 		return errors.New("config error: cm-cicada.listen.port has invalid value")
 	}
 
+	if strings.TrimSpace(CMCicadaConfig.CMCicada.Security.AllowBashTask) == "" {
+		CMCicadaConfig.CMCicada.Security.AllowBashTask = "false"
+	}
+	if _, err := strconv.ParseBool(strings.ToLower(strings.TrimSpace(CMCicadaConfig.CMCicada.Security.AllowBashTask))); err != nil {
+		return errors.New("config error: cm-cicada.security.allow_bash_task has invalid value")
+	}
+
+	if strings.TrimSpace(CMCicadaConfig.CMCicada.API.Auth.Enabled) == "" {
+		CMCicadaConfig.CMCicada.API.Auth.Enabled = "true"
+	}
+	apiAuthEnabled, err := strconv.ParseBool(strings.ToLower(strings.TrimSpace(CMCicadaConfig.CMCicada.API.Auth.Enabled)))
+	if err != nil {
+		return errors.New("config error: cm-cicada.api.auth.enabled has invalid value")
+	}
+	if apiAuthEnabled {
+		if CMCicadaConfig.CMCicada.API.Username == "" {
+			return errors.New("config error: cm-cicada.api.username is empty while API auth is enabled")
+		}
+		if CMCicadaConfig.CMCicada.API.Password == "" {
+			return errors.New("config error: cm-cicada.api.password is empty while API auth is enabled")
+		}
+	}
+
 	return nil
+}
+
+// applyEnvOverrides applies CICADA_* environment variables over YAML config values.
+func applyEnvOverrides() {
+	if v, ok := os.LookupEnv("CICADA_ALLOW_BASH_TASK"); ok {
+		CMCicadaConfig.CMCicada.Security.AllowBashTask = v
+	}
+	if v, ok := os.LookupEnv("CICADA_LISTEN_HOST"); ok {
+		CMCicadaConfig.CMCicada.Listen.Host = v
+	}
+	if v, ok := os.LookupEnv("CICADA_API_AUTH_ENABLED"); ok {
+		CMCicadaConfig.CMCicada.API.Auth.Enabled = v
+	}
+	if v, ok := os.LookupEnv("CICADA_API_USERNAME"); ok {
+		CMCicadaConfig.CMCicada.API.Username = v
+	}
+	if v, ok := os.LookupEnv("CICADA_API_PASSWORD"); ok {
+		CMCicadaConfig.CMCicada.API.Password = v
+	}
+	if strings.TrimSpace(CMCicadaConfig.CMCicada.Security.AllowBashTask) == "" {
+		CMCicadaConfig.CMCicada.Security.AllowBashTask = "false"
+	}
+	if strings.TrimSpace(CMCicadaConfig.CMCicada.API.Auth.Enabled) == "" {
+		CMCicadaConfig.CMCicada.API.Auth.Enabled = "true"
+	}
+}
+
+// IsBashTaskAllowed returns true only when bash task execution is explicitly enabled.
+func IsBashTaskAllowed() bool {
+	val := strings.TrimSpace(CMCicadaConfig.CMCicada.Security.AllowBashTask)
+	if val == "" {
+		return false
+	}
+	allowed, err := strconv.ParseBool(strings.ToLower(val))
+	if err != nil {
+		return false
+	}
+	return allowed
+}
+
+// IsAPIAuthEnabled returns true unless API auth is explicitly disabled.
+func IsAPIAuthEnabled() bool {
+	val := strings.TrimSpace(CMCicadaConfig.CMCicada.API.Auth.Enabled)
+	if val == "" {
+		return true
+	}
+	enabled, err := strconv.ParseBool(strings.ToLower(val))
+	if err != nil {
+		return true
+	}
+	return enabled
 }
 
 func readCMCicadaConfigFile() error {
@@ -220,6 +305,8 @@ func readCMCicadaConfigFile() error {
 	if err != nil {
 		return err
 	}
+
+	applyEnvOverrides()
 
 	err = checkCMCicadaConfigFile()
 	if err != nil {

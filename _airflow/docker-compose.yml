@@ -75,7 +75,6 @@ services:
             - airflow-mysql
         volumes:
                 - ./airflow-home:/usr/local/airflow
-                - /var/run/docker.sock:/var/run/docker.sock
         ports:
             - "5555:5555"
             - "8080:8080"

@@ -2,12 +2,16 @@ package controller
 
 import (
 	"net/http"
+	"strings"
 
+	"github.com/cloud-barista/cm-cicada/lib/config"
 	"github.com/cloud-barista/cm-cicada/pkg/api/rest/common"
 	"github.com/cloud-barista/cm-cicada/pkg/api/rest/model"
 	"github.com/cloud-barista/cm-cicada/pkg/api/rest/service"
 	"github.com/labstack/echo/v4"
 )
+
+const bashTaskDisabledMsg = "bash task type is disabled; set CICADA_ALLOW_BASH_TASK=true to enable"
 
 // CreateTaskComponent godoc
 //
@@ -26,6 +30,9 @@ func CreateTaskComponent(c echo.Context) error {
 	req := new(model.CreateTaskComponentReq)
 	if err := c.Bind(req); err != nil {
 		return err
+	}
+	if strings.EqualFold(strings.TrimSpace(req.Type), "bash") && !config.IsBashTaskAllowed() {
+		return c.JSONPretty(http.StatusForbidden, common.ErrorResponse{Error: bashTaskDisabledMsg}, " ")
 	}
 
 	svc := service.NewTaskComponentService()
@@ -140,6 +147,9 @@ func UpdateTaskComponent(c echo.Context) error {
 	req := new(model.CreateTaskComponentReq)
 	if err := c.Bind(req); err != nil {
 		return err
+	}
+	if strings.EqualFold(strings.TrimSpace(req.Type), "bash") && !config.IsBashTaskAllowed() {
+		return c.JSONPretty(http.StatusForbidden, common.ErrorResponse{Error: bashTaskDisabledMsg}, " ")
 	}
 
 	tcId := c.Param("tcId")
